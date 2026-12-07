@@ -1,4 +1,4 @@
-const CACHE_NAME = 'leaflog-cache-v20261207084754';
+const CACHE_NAME = 'leaflog-cache-v20261207090239';
 
 const PRECACHE_ASSETS = [
   '/',

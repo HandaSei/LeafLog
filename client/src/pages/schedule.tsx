@@ -39,7 +39,7 @@ import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useAuth } from "@/lib/auth";
-import { ChevronLeft, ChevronRight, Plus, CalendarDays, MoreHorizontal, Pencil, Trash2, StickyNote, FileDown, Copy } from "lucide-react";
+import { ChevronLeft, ChevronRight, Plus, CalendarDays, MoreHorizontal, Pencil, Trash2, StickyNote, FileDown, Copy, Grid2X2, List } from "lucide-react";
 import { ShiftFormDialog } from "@/components/shift-form-dialog";
 import { EmployeeAvatar } from "@/components/employee-avatar";
 import { formatTime, getDaysBetween } from "@/lib/constants";
@@ -80,6 +80,8 @@ export default function Schedule() {
   const [shiftDialogOpen, setShiftDialogOpen] = useState(false);
   const [editingShift, setEditingShift] = useState<Shift | null>(null);
   const [selectedDate, setSelectedDate] = useState<string | undefined>();
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState<number | undefined>();
+  const [scheduleView, setScheduleView] = usePersistedState<"week" | "day">("leaflog_schedule_view", () => "week");
   const [selectedDateKey, setSelectedDateKey] = usePersistedState<string>(
     "leaflog_schedule_selected_date_key",
     () => todayKey,
@@ -218,15 +220,17 @@ export default function Schedule() {
     setSelectedDateKey(getDefaultDateKeyForWeek(nextDate, today));
   };
 
-  const handleAddShift = (dateStr?: string) => {
+  const handleAddShift = (dateStr?: string, employeeId?: number) => {
     setEditingShift(null);
     setSelectedDate(dateStr || selectedDateStr);
+    setSelectedEmployeeId(employeeId);
     setShiftDialogOpen(true);
   };
 
   const handleEditShift = (shift: Shift) => {
     setEditingShift(shift);
     setSelectedDate(undefined);
+    setSelectedEmployeeId(undefined);
     setShiftDialogOpen(true);
   };
 
@@ -264,7 +268,16 @@ export default function Schedule() {
         </div>
 
         <div className="flex flex-col gap-3 bg-background rounded-lg border p-3 shadow-sm">
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-md border bg-muted/40 p-0.5" role="group" aria-label="Schedule view">
+              <Button variant={scheduleView === "week" ? "secondary" : "ghost"} size="sm" className="h-8 gap-1.5" aria-pressed={scheduleView === "week"} onClick={() => setScheduleView("week")}>
+                <Grid2X2 className="h-4 w-4" /> Week
+              </Button>
+              <Button variant={scheduleView === "day" ? "secondary" : "ghost"} size="sm" className="h-8 gap-1.5" aria-pressed={scheduleView === "day"} onClick={() => setScheduleView("day")}>
+                <List className="h-4 w-4" /> Day
+              </Button>
+            </div>
+            <div className="flex flex-wrap justify-end gap-2">
             <Button
               variant="outline"
               size="sm"
@@ -285,6 +298,7 @@ export default function Schedule() {
             >
               <FileDown className="w-3.5 h-3.5" /> Export PDF
             </Button>
+            </div>
           </div>
           <div className="flex items-center justify-between border-t pt-2 mt-1">
             <Button size="icon" variant="ghost" className="h-8 w-8" onClick={() => navigate(-1)} data-testid="button-prev-period">
@@ -325,6 +339,15 @@ export default function Schedule() {
           <div className="flex min-h-[220px] items-center justify-center px-4 text-sm text-muted-foreground">
             Loading schedule...
           </div>
+        ) : scheduleView === "week" ? (
+          <WeeklyScheduleGrid
+            days={days}
+            employees={visibleEmployees}
+            shifts={visibleShifts}
+            onAddShift={handleAddShift}
+            onEditShift={handleEditShift}
+            onDeleteShift={(id) => setPendingDeleteId(id)}
+          />
         ) : (
           <WeekView
             days={days}
@@ -344,6 +367,7 @@ export default function Schedule() {
         onOpenChange={setShiftDialogOpen}
         shift={editingShift}
         defaultDate={selectedDate}
+        defaultEmployeeId={selectedEmployeeId}
       />
 
       <AlertDialog open={pendingDeleteId !== null} onOpenChange={(open) => { if (!open) setPendingDeleteId(null); }}>
@@ -376,6 +400,120 @@ export default function Schedule() {
         defaultStart={dateRange.start}
         defaultEnd={dateRange.end}
       />
+    </div>
+  );
+}
+
+interface WeeklyScheduleGridProps {
+  days: Date[];
+  employees: Employee[];
+  shifts: Shift[];
+  onAddShift: (date: string, employeeId: number) => void;
+  onEditShift: (shift: Shift) => void;
+  onDeleteShift: (id: number) => void;
+}
+
+function WeeklyScheduleGrid({ days, employees, shifts, onAddShift, onEditShift, onDeleteShift }: WeeklyScheduleGridProps) {
+  const shiftsByCell = useMemo(() => {
+    const cells = new Map<string, Shift[]>();
+    for (const shift of shifts) {
+      const key = `${shift.date}:${shift.employeeId}`;
+      const cell = cells.get(key) ?? [];
+      cell.push(shift);
+      cells.set(key, cell);
+    }
+    for (const cell of cells.values()) cell.sort((a, b) => a.startTime.localeCompare(b.startTime));
+    return cells;
+  }, [shifts]);
+
+  if (employees.length === 0) {
+    return <div className="px-4 py-12 text-center text-sm text-muted-foreground">No active employees to schedule.</div>;
+  }
+
+  return (
+    <div className="px-4 pt-4 pb-20">
+      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-semibold">Weekly schedule</h3>
+          <p className="text-xs text-muted-foreground">{employees.length} active {employees.length === 1 ? "employee" : "employees"} · {shifts.length} {shifts.length === 1 ? "shift" : "shifts"}</p>
+        </div>
+        <span className="text-xs text-muted-foreground sm:hidden">Scroll sideways for more employees</span>
+      </div>
+      <div className="overflow-x-auto overscroll-x-contain rounded-md border custom-scrollbar" tabIndex={0} role="region" aria-label="Weekly schedule, scroll horizontally">
+        <table className="w-full border-separate border-spacing-0 text-left text-sm" data-testid="weekly-schedule-grid">
+          <thead>
+            <tr>
+              <th scope="col" className="sticky left-0 z-10 w-24 min-w-[6rem] border-b border-r bg-muted px-3 py-3 text-xs font-semibold text-muted-foreground">Day</th>
+              {employees.map((employee) => (
+                <th scope="col" key={employee.id} className="w-40 min-w-[10rem] border-b border-r bg-muted/60 px-3 py-3 align-top last:border-r-0">
+                  <div className="flex items-center gap-2">
+                    <EmployeeAvatar name={employee.name} color={employee.color} size="sm" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold break-words">{employee.name}</div>
+                      <div className="text-[11px] font-normal text-muted-foreground break-words">{employee.role || "No Role"}</div>
+                    </div>
+                  </div>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {days.map((day) => {
+              const date = toDateKey(day);
+              return (
+                <tr key={date}>
+                  <th scope="row" className={`sticky left-0 z-10 border-b border-r px-3 py-3 align-top last:border-b-0 ${isToday(day) ? "bg-primary/15" : "bg-background"}`}>
+                    <span className="block text-xs font-semibold">{format(day, "EEE")}</span>
+                    <span className="block text-sm font-bold">{format(day, "MMM d")}</span>
+                    {isToday(day) && <span className="block text-[10px] font-normal text-primary">Today</span>}
+                  </th>
+                  {employees.map((employee) => {
+                    const cell = shiftsByCell.get(`${date}:${employee.id}`) ?? [];
+                    return (
+                      <td key={employee.id} className="border-b border-r bg-card px-2 py-2 align-top last:border-r-0">
+                        <div className="flex min-h-[4.5rem] flex-col gap-1">
+                          {cell.map((shift) => (
+                            <DropdownMenu key={shift.id}>
+                              <DropdownMenuTrigger asChild>
+                                <button
+                                  type="button"
+                                  className="group flex w-full items-start justify-between gap-1 rounded-md border border-primary/20 bg-primary/10 px-2 py-1.5 text-left hover:bg-primary/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+                                  aria-label={`Shift ${employee.name}, ${format(day, "EEE MMM d")}, ${formatTime(shift.startTime)} to ${formatTime(shift.endTime)}`}
+                                  data-testid={`weekly-shift-${shift.id}`}
+                                >
+                                  <span className="min-w-0">
+                                    <span className="block whitespace-nowrap text-xs font-semibold">{formatTime(shift.startTime)} - {formatTime(shift.endTime)}</span>
+                                    {shift.role && <span className="block break-words text-[11px] text-muted-foreground">{shift.role}</span>}
+                                    {shift.notes && <span className="mt-1 flex items-center gap-1 text-[10px] text-muted-foreground"><StickyNote className="h-3 w-3" /> Note</span>}
+                                  </span>
+                                  <MoreHorizontal className="h-4 w-4 shrink-0 text-muted-foreground" />
+                                </button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end">
+                                <DropdownMenuItem onClick={() => onEditShift(shift)}><Pencil className="mr-2 h-4 w-4" /> Edit shift</DropdownMenuItem>
+                                <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => onDeleteShift(shift.id)}><Trash2 className="mr-2 h-4 w-4" /> Delete shift</DropdownMenuItem>
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() => onAddShift(date, employee.id)}
+                            className="flex min-h-9 w-full items-center justify-center gap-1 rounded-md border border-dashed border-border text-xs text-muted-foreground hover:border-primary hover:bg-primary/5 hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+                            aria-label={`Add shift for ${employee.name} on ${format(day, "EEEE, MMM d")}`}
+                            data-testid={`weekly-add-${date}-${employee.id}`}
+                          >
+                            <Plus className="h-4 w-4" /> {cell.length ? "Add" : "Add shift"}
+                          </button>
+                        </div>
+                      </td>
+                    );
+                  })}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
