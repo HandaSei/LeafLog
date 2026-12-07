@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import {
@@ -60,7 +60,8 @@ function DatePickerDialog({ open, onOpenChange, value, onChange }: DatePickerDia
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-[340px] p-0 overflow-hidden rounded-2xl border-0 gap-0" onPointerDownOutside={(e) => e.preventDefault()} onInteractOutside={(e) => e.preventDefault()}>
+      <DialogContent className="max-w-[340px] p-0 overflow-y-auto rounded-2xl border-0 gap-0" onPointerDownOutside={(e) => e.preventDefault()} onInteractOutside={(e) => e.preventDefault()}>
+        <DialogTitle className="sr-only">Select date</DialogTitle>
         <div className="bg-[#4a6741] px-5 py-4">
           <div className="text-white/60 text-xs font-medium uppercase tracking-wider mb-1">
             Select date
@@ -181,7 +182,7 @@ export function DateInput({ value, onChange, placeholder = "Select date", "data-
       <button
         type="button"
         onClick={() => setPickerOpen(true)}
-        className={`px-3 h-10 py-1.5 text-sm text-left rounded-md border border-input bg-background hover:bg-accent/50 transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-1 cursor-pointer ${className || "w-full"}`}
+        className={`px-2 min-h-10 py-1.5 text-sm text-left leading-tight rounded-md border border-input bg-background hover:bg-accent/50 transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-1 cursor-pointer ${className || "w-full"}`}
         data-testid={testId}
       >
         {displayValue || <span className="text-muted-foreground">{placeholder}</span>}

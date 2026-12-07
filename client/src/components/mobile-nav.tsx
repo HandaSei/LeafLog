@@ -164,7 +164,7 @@ export function MobileBottomNav() {
             className="absolute inset-0 bg-black/50"
             onClick={() => setMoreOpen(false)}
           />
-          <div className="relative rounded-t-3xl bg-background border-t shadow-2xl">
+          <div className="relative flex max-h-[calc(100dvh-1rem)] flex-col rounded-t-3xl bg-background border-t shadow-2xl">
             {/* Drag handle */}
             <div className="flex justify-center pt-3 pb-1">
               <div className="w-10 h-1 rounded-full bg-muted-foreground/30" />
@@ -188,6 +188,7 @@ export function MobileBottomNav() {
               </div>
               <button
                 onClick={() => setMoreOpen(false)}
+                aria-label="Close menu"
                 className="w-8 h-8 rounded-full flex items-center justify-center text-muted-foreground bg-muted"
               >
                 <X className="w-4 h-4" />
@@ -195,7 +196,7 @@ export function MobileBottomNav() {
             </div>
 
             {/* Menu items */}
-            <div className="px-3 pb-6 space-y-0.5">
+            <div className="min-h-0 overflow-y-auto overscroll-contain px-3 pb-6 space-y-0.5">
               <MoreItem
                 icon={Settings2}
                 label="Settings"

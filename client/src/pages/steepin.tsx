@@ -315,7 +315,7 @@ const PinPad = memo(({ value, onChange, maxLength = 6, isDark = false }: { value
     }
   };
   return (
-    <div className="flex flex-col items-center gap-6 py-4 select-none">
+    <div className="flex flex-col items-center gap-3 py-2 select-none">
       <div className="flex gap-4 h-4 items-center">
         {Array.from({ length: value.length }, (_, i) => (
           <div
@@ -327,13 +327,13 @@ const PinPad = memo(({ value, onChange, maxLength = 6, isDark = false }: { value
           <span className="text-sm font-light italic animate-pulse tracking-widest uppercase" style={{ color: t.pinPlaceholder }}>Enter Passcode</span>
         )}
       </div>
-      <div className="grid grid-cols-3 gap-4">
+      <div className="grid grid-cols-3 gap-2">
         {["1","2","3","4","5","6","7","8","9"].map((d) => (
           <button
             key={d}
             type="button"
             onClick={() => press(d)}
-            className={`w-20 h-16 rounded-2xl border ${t.pinBtnBorder} ${t.pinBtnBg} text-2xl font-light ${t.pinBtnHover} active:scale-90 transition-[transform,background-color] duration-75 shadow-sm flex items-center justify-center`}
+            className={`w-16 h-12 sm:w-20 sm:h-16 rounded-2xl border ${t.pinBtnBorder} ${t.pinBtnBg} text-2xl font-light ${t.pinBtnHover} active:scale-90 transition-[transform,background-color] duration-75 shadow-sm flex items-center justify-center`}
             style={{ color: t.pinBtnText }}
           >
             {d}
@@ -344,7 +344,7 @@ const PinPad = memo(({ value, onChange, maxLength = 6, isDark = false }: { value
           key="0"
           type="button"
           onClick={() => press("0")}
-          className={`w-20 h-16 rounded-2xl border ${t.pinBtnBorder} ${t.pinBtnBg} text-2xl font-light ${t.pinBtnHover} active:scale-90 transition-[transform,background-color] duration-75 shadow-sm flex items-center justify-center`}
+          className={`w-16 h-12 sm:w-20 sm:h-16 rounded-2xl border ${t.pinBtnBorder} ${t.pinBtnBg} text-2xl font-light ${t.pinBtnHover} active:scale-90 transition-[transform,background-color] duration-75 shadow-sm flex items-center justify-center`}
           style={{ color: t.pinBtnText }}
         >
           0
@@ -353,7 +353,7 @@ const PinPad = memo(({ value, onChange, maxLength = 6, isDark = false }: { value
           key="back"
           type="button"
           onClick={back}
-          className={`w-20 h-16 rounded-2xl border ${t.pinBtnBorder} ${t.pinBtnBg} ${t.pinBtnHover} active:scale-90 transition-[transform,background-color] duration-75 shadow-sm flex items-center justify-center`}
+          className={`w-16 h-12 sm:w-20 sm:h-16 rounded-2xl border ${t.pinBtnBorder} ${t.pinBtnBg} ${t.pinBtnHover} active:scale-90 transition-[transform,background-color] duration-75 shadow-sm flex items-center justify-center`}
           style={{ color: t.pinBackText }}
         >
           <Delete className="w-8 h-8" />
@@ -1099,7 +1099,7 @@ export default function SteepInPage() {
   }, []);
 
   const PageSkeleton = (
-    <div className="h-screen flex items-center justify-center font-serif relative overflow-hidden" style={{ backgroundColor: t.bg }}>
+    <div className="h-[100dvh] flex items-center justify-center font-serif relative overflow-hidden" style={{ backgroundColor: t.bg }}>
       <BackgroundVector isDark={isDark} />
     </div>
   );
@@ -1138,7 +1138,7 @@ export default function SteepInPage() {
 
   if (selectedEmployee) {
     return (
-      <div className="h-screen flex flex-col font-serif relative overflow-hidden" style={{ backgroundColor: t.bg }}>
+      <div className="h-[100dvh] flex flex-col font-serif relative overflow-hidden" style={{ backgroundColor: t.bg }}>
         <BackgroundVector isDark={isDark} />
 
         <header className="flex items-center justify-between gap-3 pt-3 pb-2 px-6 relative z-10 shrink-0">
@@ -1348,9 +1348,10 @@ export default function SteepInPage() {
                 Please enter your 4-6 digit passcode to confirm this action.
               </DialogDescription>
             </DialogHeader>
-            <form onSubmit={submitPasscode} className="space-y-6">
+            <form onSubmit={submitPasscode} className="space-y-3">
               <PinPad value={passcode} onChange={setPasscode} maxLength={6} isDark={isDark} />
-              <div className="space-y-2 px-1">
+              <details className="space-y-2 px-1">
+                <summary className="cursor-pointer text-sm font-medium" style={{ color: t.noteLabelColor }}>Add a note (optional)</summary>
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-widest" style={{ color: t.noteLabelColor }}>
                     <StickyNote className="w-3.5 h-3.5" />
@@ -1369,7 +1370,7 @@ export default function SteepInPage() {
                     data-testid="input-steepin-note"
                   />
                 </div>
-              </div>
+              </details>
               <div className="flex justify-end gap-4 pt-2">
                 <Button
                   type="button"
@@ -1397,7 +1398,7 @@ export default function SteepInPage() {
   }
 
   return (
-    <div className="h-screen flex flex-col font-serif relative overflow-hidden" style={{ backgroundColor: t.bg }}>
+    <div className="h-[100dvh] flex flex-col font-serif relative overflow-hidden" style={{ backgroundColor: t.bg }}>
       <BackgroundVector isDark={isDark} />
       
       {((!isOnline || pendingCount > 0) || !deviceLocked) && (

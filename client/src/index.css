@@ -321,6 +321,11 @@
 .no-scrollbar::-webkit-scrollbar { display: none; }
 .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
 
+@media (max-height: 600px) {
+  .timesheets-layout, .schedule-layout { overflow-y: auto; }
+  .timesheets-content, .schedule-content { overflow-y: visible; flex: none; }
+}
+
 /* Safe area insets for mobile (notch / home indicator) */
 @supports (padding-bottom: env(safe-area-inset-bottom)) {
   .safe-area-bottom {

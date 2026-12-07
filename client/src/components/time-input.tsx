@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from "react";
-import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 
 type PickerPhase = "hours" | "minutes";
@@ -141,7 +141,8 @@ function ClockPickerDialog({ open, onOpenChange, value, onChange }: ClockPickerD
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-[320px] p-0 overflow-hidden rounded-2xl border-0 gap-0" onPointerDownOutside={(e) => e.preventDefault()} onInteractOutside={(e) => e.preventDefault()}>
+      <DialogContent className="max-w-[320px] p-0 overflow-y-auto rounded-2xl border-0 gap-0" onPointerDownOutside={(e) => e.preventDefault()} onInteractOutside={(e) => e.preventDefault()}>
+        <DialogTitle className="sr-only">Select time</DialogTitle>
         <div className="bg-[#4a6741] px-6 py-5 flex items-center justify-center">
           <div className="flex items-baseline gap-0">
             <button

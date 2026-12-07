@@ -245,7 +245,7 @@ export default function Schedule() {
   const isUpdating = !isLoading && (shiftsFetching || employeesFetching);
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="schedule-layout flex flex-col h-full">
       <div className="flex flex-col gap-4 p-4 border-b bg-muted/20">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -315,7 +315,7 @@ export default function Schedule() {
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-scroll custom-scrollbar scrollbar-gutter-stable">
+      <div className="schedule-content flex-1 overflow-y-scroll custom-scrollbar scrollbar-gutter-stable">
         {isUpdating && (
           <div className="border-b px-4 py-1 text-[11px] text-muted-foreground">
             Updating schedule...
@@ -521,37 +521,38 @@ function WeekView({ days, shiftsByDate, employeeMap, selectedDayIndex, onSelectD
             return (
               <div
                 key={empId}
-                className="w-full flex items-center gap-3 p-3 rounded-md border bg-card"
+                className="w-full flex items-start sm:items-center gap-3 p-3 rounded-md border bg-card"
                 data-testid={`employee-row-${empId}`}
               >
                 <EmployeeAvatar name={emp?.name || "?"} color={emp?.color || "#3B82F6"} size="sm" />
-                <div className="flex-1 min-w-0 overflow-x-auto custom-scrollbar pb-1">
-                  <div className="flex items-center gap-4">
-                    <div className="flex-shrink-0 border-r pr-3 min-w-[80px]">
-                      <span className="text-xs font-semibold truncate block">{emp?.name || "Unknown"}</span>
+                <div className="flex-1 min-w-0">
+                  <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:gap-4">
+                    <div className="min-w-0 sm:shrink-0 sm:border-r sm:pr-3 sm:min-w-[80px]">
+                      <span className="text-xs font-semibold break-words block">{emp?.name || "Unknown"}</span>
                       <span className="text-[10px] text-muted-foreground">{emp?.role || "No Role"}</span>
                     </div>
-                    <div className="flex items-center gap-4 flex-nowrap">
+                    <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:flex-wrap sm:gap-4">
                       {empShifts.map((shift, idx) => {
                         const dur = shiftDuration(shift.startTime, shift.endTime);
                         const roleColor = shift.role
                           ? (customRoles.find(r => r.name === shift.role)?.color || shift.color || emp?.color)
                           : (emp?.color || "#9CA3AF");
                         return (
-                          <div key={shift.id} className={`flex items-center gap-2 flex-shrink-0 group ${idx > 0 ? "border-l pl-4" : ""}`}>
-                            <div className="flex flex-col items-center">
+                          <div key={shift.id} className={`flex items-center justify-between gap-2 group ${idx > 0 ? "sm:border-l sm:pl-4" : ""}`}>
+                            <div className="flex min-w-0 flex-col items-start sm:items-center">
                               <div className="w-1.5 h-1.5 rounded-full mb-1" style={{ backgroundColor: roleColor || "#9CA3AF" }} />
                               <span className="text-xs font-bold whitespace-nowrap">
                                 {formatTime(shift.startTime)} – {formatTime(shift.endTime)}
                               </span>
-                              <span className="text-[10px] text-muted-foreground whitespace-nowrap">
+                              <span className="text-[10px] text-muted-foreground break-words">
                                 {dur}{shift.role ? ` • ${shift.role}` : ""}
                               </span>
                             </div>
                             <DropdownMenu>
                               <DropdownMenuTrigger asChild>
                                 <button
-                                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-muted transition-all"
+                                  className="p-2 rounded hover:bg-muted transition-colors"
+                                  aria-label={`Actions for shift ${formatTime(shift.startTime)} to ${formatTime(shift.endTime)}`}
                                   data-testid={`button-shift-menu-${shift.id}`}
                                 >
                                   <MoreHorizontal className="w-3.5 h-3.5 text-muted-foreground" />

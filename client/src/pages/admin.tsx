@@ -166,9 +166,9 @@ export default function AdminPage() {
   return (
     <div className="h-full overflow-auto p-4 md:p-6">
       <Card>
-        <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0 pb-4">
+        <CardHeader className="flex flex-col items-stretch sm:flex-row sm:items-center justify-between gap-3 space-y-0 pb-4">
           <CardTitle data-testid="text-admin-title">All Accounts</CardTitle>
-          <div className="relative w-64">
+          <div className="relative w-full sm:w-64">
             <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
             <Input
               placeholder="Search by name or email..."
@@ -190,7 +190,32 @@ export default function AdminPage() {
               Loading accounts...
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <>
+            <div className="space-y-3 sm:hidden">
+              {filtered.length === 0 ? (
+                <p className="py-8 text-center text-sm text-muted-foreground">{search ? "No accounts match your search." : "No accounts found."}</p>
+              ) : filtered.map((account) => {
+                const subscription = getVisibleSubscription(account);
+                return (
+                  <div key={account.id} className="space-y-2 rounded-md border p-3" data-testid={`mobile-account-${account.id}`}>
+                    <div className="min-w-0">
+                      <p className="font-medium break-words">{account.agencyName || account.username}</p>
+                      {account.agencyName && <p className="text-sm text-muted-foreground break-words">{account.username}</p>}
+                      <p className="text-sm text-muted-foreground break-all">{account.email || "-"}</p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant={account.role === "admin" ? "default" : "secondary"}>{account.role}</Badge>
+                      <span className="text-sm">{subscription ? getSubscriptionTier(subscription.effectiveTier).name : "Plan exempt"}</span>
+                      {subscription && <Badge variant="outline">{getStatusLabel(subscription.effectiveStatus)}</Badge>}
+                    </div>
+                    {subscription && <p className="text-xs text-muted-foreground">{formatOptionalDate(subscription.effectiveEndsAt)}</p>}
+                    <p className="text-xs text-muted-foreground">Created {account.createdAt ? format(new Date(account.createdAt), "MMM d, yyyy") : "-"}</p>
+                    {account.role !== "admin" && <Button variant="outline" size="sm" onClick={() => openGiftDialog(account)}>Gift Tier</Button>}
+                  </div>
+                );
+              })}
+            </div>
+            <div className="hidden overflow-x-auto sm:block">
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -311,6 +336,7 @@ export default function AdminPage() {
                 </TableBody>
               </Table>
             </div>
+            </>
           )}
           {!isLoading && filtered.length > 0 && (
             <div className="mt-3 text-sm text-muted-foreground" data-testid="text-account-count">

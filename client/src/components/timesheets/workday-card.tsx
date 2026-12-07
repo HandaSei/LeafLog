@@ -31,17 +31,17 @@ export function WorkdayCard({
 
   return (
     <div
-      className="w-full flex items-center gap-3 p-3 rounded-md border bg-card hover-elevate text-left"
+      className="w-full flex items-start sm:items-center gap-3 p-3 rounded-md border bg-card hover-elevate text-left"
       data-testid={`timesheet-card-${employee.id}`}
     >
       <EmployeeAvatar name={employee.name} color={employee.color} size="sm" />
-      <div className="flex-1 min-w-0 overflow-x-auto no-scrollbar">
-        <div className="flex items-center gap-4">
-          <div className="flex-shrink-0 border-r pr-3 min-w-[80px]">
-            <span className="text-xs font-semibold truncate block">{employee.name}</span>
+      <div className="flex-1 min-w-0">
+        <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:gap-4">
+          <div className="min-w-0 sm:shrink-0 sm:border-r sm:pr-3 sm:min-w-[80px]">
+            <span className="text-xs font-semibold break-words block">{employee.name}</span>
             <span className="text-[10px] text-muted-foreground">{employee.role || "No Role"}</span>
           </div>
-          <div className="flex items-center gap-4 flex-nowrap">
+          <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-4">
             {sessions.map((workday, index) => {
               const status = statusConfig[workday.status];
               const entryDate = workday.entries.find(entry => entry.type === "clock-in")?.date;
@@ -59,7 +59,7 @@ export function WorkdayCard({
                   type="button"
                   key={`${workday.employee.id}-${workday.clockIn?.getTime()}-${index}`}
                   onClick={() => onViewWorkday(workday, date)}
-                  className={`flex items-center gap-3 flex-shrink-0 cursor-pointer hover:bg-muted/50 rounded px-2 py-1 transition-colors ${!isSingle && index > 0 ? "border-l pl-4" : ""}`}
+                  className={`flex items-center gap-3 cursor-pointer hover:bg-muted/50 rounded px-2 py-1 transition-colors ${!isSingle && index > 0 ? "sm:border-l sm:pl-4" : ""}`}
                 >
                   <div className="flex flex-col items-center">
                     <div className="w-1.5 h-1.5 rounded-full mb-1" style={{ backgroundColor: status.color }} />

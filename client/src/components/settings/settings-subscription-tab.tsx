@@ -127,8 +127,8 @@ export function SettingsSubscriptionTab({ subscription, isLoading, isAdmin }: Se
                 </div>
               )}
 
-              <div className="overflow-x-auto pb-2">
-                <div className="grid min-w-[920px] grid-cols-5 gap-3">
+              <div className="pb-2">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
                   {SUBSCRIPTION_TIERS.map((tier) => {
                     const isCurrent = tier.id === effectiveTier;
                     return (

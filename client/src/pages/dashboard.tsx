@@ -532,8 +532,8 @@ export default function Dashboard() {
                       />
                       <EmployeeAvatar name={row.employee.name} color={row.employee.color} size="sm" />
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-4 overflow-x-auto pb-1 no-scrollbar">
-                          <div className="flex-shrink-0 border-r pr-4 min-w-[82px] max-w-[118px] sm:max-w-[160px]">
+                        <div className="flex flex-col items-start gap-2 pb-1 sm:flex-row sm:items-center sm:gap-4">
+                          <div className="min-w-0 sm:shrink-0 sm:border-r sm:pr-4 sm:min-w-[82px] sm:max-w-[160px]">
                             <div className="flex min-w-0 flex-col">
                               <span className="truncate text-xs font-semibold">{row.employee.name}</span>
                               <span className="truncate text-[10px] text-muted-foreground">
@@ -546,7 +546,7 @@ export default function Dashboard() {
                               </div>
                             )}
                           </div>
-                          <div className="flex items-center gap-4 flex-nowrap">
+                          <div className="flex flex-wrap items-center gap-3">
                             {sortedStatuses.map((status, sIdx) => {
                               const isActive = sIdx === 0 && (status.kind === "on-time" || status.kind === "clocked-late" || status.kind === "working-no-schedule");
                               return (

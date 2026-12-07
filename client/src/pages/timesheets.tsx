@@ -1031,7 +1031,7 @@ export default function Timesheets() {
   };
 
   return (
-    <div className="flex flex-col h-full overflow-hidden">
+    <div className="timesheets-layout flex flex-col h-full overflow-hidden">
       <div className="flex flex-col gap-4 p-4 border-b bg-muted/20">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -1116,7 +1116,7 @@ export default function Timesheets() {
         </div>
       </div>
 
-      <div className="p-4 space-y-4 flex-1 overflow-y-scroll custom-scrollbar scrollbar-gutter-stable">
+      <div className="timesheets-content p-4 space-y-4 flex-1 overflow-y-scroll custom-scrollbar scrollbar-gutter-stable">
         {isTimesheetUpdating && (
           <div className="text-[11px] text-muted-foreground">
             Updating timesheets...
