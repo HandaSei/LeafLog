@@ -8,7 +8,12 @@ import { broadcastEntryUpdate } from "../../sse";
 import { pool, storage } from "../../storage";
 import { autoCloseStaleSession } from "../../routes/auto-close";
 import { toDateOnly } from "../../routes/utils";
-import { roundClockActionIfEnabled } from "./clock-rounding";
+import {
+  getClockRoundingShiftRange,
+  preservePunchOrder,
+  roundClockAction,
+} from "./clock-rounding";
+import { canUsePaidPlanFeatures } from "../subscription-limits";
 
 type KioskActionBody = {
   employeeId?: unknown;
@@ -43,6 +48,9 @@ export async function handleKioskAction(body: KioskActionBody): Promise<KioskAct
   }
 
   const actionTime = offlineTimestamp ? new Date(offlineTimestamp) : new Date();
+  if (Number.isNaN(actionTime.getTime())) {
+    return result(400, { message: "Invalid offline timestamp" });
+  }
 
   await autoCloseStaleSession(employeeIdNum);
   if (offlineTimestamp && Math.abs(actionTime.getTime() - Date.now()) > OFFLINE_ACTION_MAX_DRIFT_MS) {
@@ -50,6 +58,7 @@ export async function handleKioskAction(body: KioskActionBody): Promise<KioskAct
   }
 
   let date = format(actionTime, "yyyy-MM-dd");
+  let previousTime: Date | undefined;
   if (type !== "clock-in") {
     const openDate = await storage.getOpenSessionDate(employeeIdNum);
     if (openDate) {
@@ -66,15 +75,17 @@ export async function handleKioskAction(body: KioskActionBody): Promise<KioskAct
     );
     const sessionStartTs = sessionStartRow.rows[0]?.timestamp;
     const sessionEntries = sessionStartTs
-      ? await pool.query(
-          `SELECT type FROM time_entries
+      ? await pool.query<{ type: string; timestamp: Date }>(
+          `SELECT type, timestamp FROM time_entries
            WHERE employee_id = $1 AND timestamp >= $2
-           ORDER BY timestamp ASC`,
+           ORDER BY timestamp ASC, id ASC`,
           [employeeIdNum, sessionStartTs],
         )
-      : { rows: [] as any[] };
-    const types = sessionEntries.rows.map((row: any) => row.type);
-    const lastType = types.length > 0 ? types[types.length - 1] : null;
+      : { rows: [] };
+    const types = sessionEntries.rows.map((row) => row.type);
+    const lastEntry = sessionEntries.rows.at(-1);
+    const lastType = lastEntry?.type ?? null;
+    if (lastEntry) previousTime = new Date(lastEntry.timestamp);
 
     if (type === "clock-out" && (lastType === "clock-out" || !types.includes("clock-in"))) {
       return result(409, { message: "Cannot clock out: employee is not clocked in" });
@@ -155,7 +166,8 @@ export async function handleKioskAction(body: KioskActionBody): Promise<KioskAct
     const lastClockOut = await storage.getLastClockOutForEmployee(employeeIdNum);
     if (lastClockOut) {
       const lastClockOutDate = toDateOnly(lastClockOut.date as string | Date);
-      const minutesSince = differenceInMinutes(actionTime, new Date(lastClockOut.timestamp));
+      previousTime = new Date(lastClockOut.timestamp);
+      const minutesSince = differenceInMinutes(actionTime, previousTime);
       if (minutesSince < 2) {
         await storage.deleteTimeEntry(lastClockOut.id);
         broadcastEntryUpdate(employeeIdNum, {
@@ -206,18 +218,22 @@ export async function handleKioskAction(body: KioskActionBody): Promise<KioskAct
   }
 
   const account = emp.ownerAccountId ? await storage.getAccount(emp.ownerAccountId) : undefined;
-  const rounding = await roundClockActionIfEnabled({
-    account,
-    employee: emp,
-    type,
-    actionTime,
-    entryDate: date,
-  });
-  if (rounding) {
-    date = rounding.date;
+  const roundingEnabled = account?.roundClockTimesEnabled === true && canUsePaidPlanFeatures(account);
+  let rounding: ReturnType<typeof roundClockAction> | undefined;
+  let entryActionTime = actionTime;
+  if (roundingEnabled) {
+    if (type === "clock-in" || type === "clock-out") {
+      const timezone = account.timezone || "UTC";
+      const { from, to } = getClockRoundingShiftRange(type, actionTime, timezone);
+      const shifts = await storage.getShiftsByEmployeeAndDateRange(employeeIdNum, from, to);
+      rounding = roundClockAction({ type, actionTime, timezone, shifts, previousTime });
+      entryActionTime = rounding.timestamp;
+    } else {
+      // Immediate break actions can follow a clock-in that was rounded into the future.
+      entryActionTime = preservePunchOrder(actionTime, actionTime, previousTime);
+    }
   }
-  const entryActionTime = rounding?.timestamp ?? actionTime;
-  const entry = (offlineTimestamp || rounding)
+  const entry = (offlineTimestamp || rounding || entryActionTime !== actionTime)
     ? await storage.createTimeEntryManual(employeeIdNum, type, date, entryActionTime, null, notes || null, false, "employee")
     : await storage.createTimeEntry(employeeIdNum, type, date, notes || null);
 
