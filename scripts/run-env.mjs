@@ -15,7 +15,7 @@ function resolveBin(name) {
 
   try {
     if (name === "tsx") {
-      return require.resolve("tsx/dist/cli.mjs");
+      return require.resolve("tsx/cli");
     }
   } catch {
     // Fall through to PATH lookup so globally installed tools still work.

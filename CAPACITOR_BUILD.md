@@ -9,7 +9,7 @@ No prior experience needed — just follow the steps.
 
 ### 1. Install Node.js
 - Go to https://nodejs.org
-- Download the **LTS** version (the big green button)
+- Download **Node.js 24 LTS**, matching the version in `.nvmrc`
 - Run the installer, click through all the defaults
 
 ### 2. Install Git
@@ -39,7 +39,7 @@ cd YOUR-REPO-NAME
 ### Step 2: Install dependencies
 
 ```bash
-npm install
+npm ci
 ```
 
 ### Step 3: Set your production URL

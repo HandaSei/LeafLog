@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "type": "module",
   "license": "MIT",
+  "engines": {
+    "node": ">=24 <25"
+  },
   "scripts": {
     "dev": "node scripts/run-env.mjs development tsx server/index.ts",
     "build": "node scripts/bump-sw-version.js && tsx script/build.ts",
@@ -17,10 +20,10 @@
     "db:push": "drizzle-kit push"
   },
   "dependencies": {
-    "@capacitor/android": "^8.1.0",
-    "@capacitor/cli": "^8.2.0",
-    "@capacitor/core": "^8.1.0",
-    "@capacitor/ios": "^8.1.0",
+    "@capacitor/android": "8.6.3",
+    "@capacitor/cli": "8.6.3",
+    "@capacitor/core": "8.6.3",
+    "@capacitor/ios": "8.6.3",
     "@hookform/resolvers": "^3.10.0",
     "@jridgewell/trace-mapping": "^0.3.25",
     "@octokit/rest": "^22.0.0",
@@ -121,6 +124,11 @@
     "vite": "^7.3.0"
   },
   "overrides": {
+    "proxy-addr": "^2.0.8",
+    "cross-spawn": "^7.1.2",
+    "@capacitor/cli": {
+      "tar": "^8.1.4"
+    },
     "drizzle-kit": {
       "@esbuild-kit/esm-loader": "npm:tsx@^4.20.4"
     }

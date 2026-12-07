@@ -1,4 +1,4 @@
-modules = ["nodejs-20", "web", "node", "js", "postgresql-16", "python-3.11"]
+modules = ["nodejs-24", "web", "node", "js", "postgresql-16", "python-3.11"]
 run = "npm run dev"
 hidden = [".config", ".git", "generated-icon.png", "node_modules", "dist"]
 
@@ -18,8 +18,8 @@ PORT = "5000"
 
 [deployment]
 deploymentTarget = "autoscale"
-run = ["node", "./dist/index.cjs"]
-build = ["npm", "run", "build"]
+run = ["npm", "start"]
+build = ["sh", "-c", "npm ci --include=dev && npm run build"]
 publicDir = "dist/public"
 
 [workflows]
@@ -45,10 +45,3 @@ waitForPort = 5000
 
 [agent]
 integrations = ["github:1.0.0"]
-
-[userenv]
-
-[userenv.shared]
-GITHUB_TOKEN = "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"
-
-[userenv.development]
