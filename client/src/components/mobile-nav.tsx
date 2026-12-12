@@ -34,12 +34,6 @@ const typeColors: Record<string, string> = {
   "early-clock-out": "#F97316",
 };
 
-export function MobileHeader() {
-  return (
-    <header className="md:hidden sticky top-0 z-50 flex items-center px-4 h-14 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80" />
-  );
-}
-
 export function MobileBottomNav() {
   const [location, navigate] = useLocation();
   const { user, isAdmin, isManager, logout } = useAuth();

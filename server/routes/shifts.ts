@@ -1,6 +1,7 @@
 import type { Router } from "express";
 import { addDays, differenceInCalendarDays, format, parseISO, subDays } from "date-fns";
 import { insertShiftSchema } from "@shared/schema";
+import { scheduleOrderSchema } from "@shared/schedule-order";
 import { requireAuth, requireRole } from "../auth";
 import { pool, storage } from "../storage";
 import { getDateRangeQuery, DATE_ONLY_RE, toDateOnly } from "./utils";
@@ -12,6 +13,18 @@ import {
 } from "../services/subscription-limits";
 
 export function registerShiftRoutes(router: Router) {
+  router.patch("/api/schedule/employee-order", requireRole("admin", "manager"), async (req, res) => {
+    if (req.session.steepinMode) return res.status(403).json({ message: "Manager access required." });
+    const change = scheduleOrderSchema.safeParse(req.body);
+    if (!change.success) return res.status(400).json({ message: "Invalid employee order." });
+    const accountId = req.session.userId!;
+    if (!await storage.setScheduleOrder(accountId, change.data)) {
+      return res.status(409).json({ message: "The team or its order changed. Reopen employee order and try again." });
+    }
+    broadcastManagerUpdate(accountId, { type: "employees-changed", source: "manager" });
+    res.json({ employeeIds: change.data.employeeIds });
+  });
+
   // === SHIFTS ===
   router.get("/api/shifts", requireAuth, async (req, res) => {
     const ownerAccountId = req.session.userId!;

@@ -1378,15 +1378,14 @@ export default function Timesheets() {
           setDeletingClockOut(null);
         }
       }}>
-        <DialogContent className="max-w-md">
-          <DialogHeader><DialogTitle>Timesheet Details</DialogTitle></DialogHeader>
+        <DialogContent className="max-w-md" fixedHeader={<DialogTitle>Timesheet Details</DialogTitle>}>
           {viewingWorkday && (() => {
             const { employee: emp, entries: dayEntries, clockIn, clockOut, netWorkedMinutes, totalBreakMinutes, unpaidBreakMinutes, hasUnfinishedBreak, status } = viewingWorkday;
             const sc = statusConfig[status];
             return (
-              <div className="space-y-4">
+              <div className="min-h-0 overflow-y-auto overscroll-contain space-y-4 p-4 sm:px-6 [overflow-wrap:anywhere]" data-testid="timesheet-details-body">
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between border-b pb-4 mb-2">
-                  <div className="flex items-center gap-3">
+                  <div className="flex min-w-0 items-center gap-3">
                     <EmployeeAvatar name={emp.name} color={emp.color} size="lg" />
                     <div className="flex-1 min-w-0">
                       <div className="font-semibold text-lg leading-tight">{emp.name}</div>
@@ -1483,7 +1482,7 @@ export default function Timesheets() {
                   const dateStr = clockInEntry?.date || format(activeDay, "yyyy-MM-dd");
                   return (
                     <div className="rounded-md border p-3 text-sm">
-                      <div className="flex items-center justify-between mb-2">
+                      <div className="flex flex-wrap items-center justify-between gap-1 mb-2">
                         <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Shift Time</span>
                         <div className="flex items-center gap-1">
                           <Button variant="ghost" size="icon" className="h-6 w-6"

@@ -11,6 +11,7 @@ import {
   type ApprovalRequest, type Notification, type TimesheetBackup, type KioskDevice,
 } from "@shared/schema";
 import { getOpenSessionDateFromEntries } from "@shared/timekeeping";
+import { sameOrder, type ScheduleOrderChange } from "@shared/schedule-order";
 
 const isProd = process.env.NODE_ENV === "production";
 let connectionString = isProd
@@ -207,6 +208,7 @@ function mapTimesheetBackupSummaryRow(row: TimesheetBackupSummaryRow): Omit<Time
 
 export interface IStorage {
   getEmployees(ownerAccountId?: number): Promise<Employee[]>;
+  setScheduleOrder(ownerAccountId: number, change: ScheduleOrderChange): Promise<boolean>;
   getEmployee(id: number): Promise<Employee | undefined>;
   createEmployee(data: EmployeeWriteData): Promise<Employee>;
   updateEmployee(id: number, data: Partial<EmployeeWriteData>): Promise<Employee | undefined>;
@@ -319,13 +321,13 @@ export class DatabaseStorage implements IStorage {
                 tier_hours_threshold as "tierHoursThreshold", tier_overtime_rate as "tierOvertimeRate",
                 special_day_enabled as "specialDayEnabled", special_day_of_week as "specialDayOfWeek",
                 special_day_rate as "specialDayRate", custom_pay_days as "customPayDays",
-                hidden_from_steepin as "hiddenFromSteepin",
+                hidden_from_steepin as "hiddenFromSteepin", schedule_position as "schedulePosition",
                 subscription_pending_since as "subscriptionPendingSince",
                 archived_at as "archivedAt",
                 created_at as "createdAt"
          FROM employees 
          WHERE owner_account_id = $1
-         ORDER BY name ASC`,
+         ORDER BY name ASC, id ASC`,
         [ownerAccountId]
       );
       return result.rows;
@@ -338,7 +340,7 @@ export class DatabaseStorage implements IStorage {
               tier_hours_threshold as "tierHoursThreshold", tier_overtime_rate as "tierOvertimeRate",
               special_day_enabled as "specialDayEnabled", special_day_of_week as "specialDayOfWeek",
               special_day_rate as "specialDayRate", custom_pay_days as "customPayDays",
-              hidden_from_steepin as "hiddenFromSteepin",
+              hidden_from_steepin as "hiddenFromSteepin", schedule_position as "schedulePosition",
               subscription_pending_since as "subscriptionPendingSince",
               archived_at as "archivedAt",
               created_at as "createdAt"
@@ -346,6 +348,41 @@ export class DatabaseStorage implements IStorage {
        ORDER BY name ASC`
     );
     return result.rows;
+  }
+
+  async setScheduleOrder(ownerAccountId: number, { expectedIds, employeeIds }: ScheduleOrderChange) {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      // Serialize saves for this account and reject drafts based on a stale roster.
+      await client.query("SELECT id FROM accounts WHERE id = $1 FOR UPDATE", [ownerAccountId]);
+      const current = await client.query<{ id: number }>(
+        `SELECT id FROM employees
+         WHERE owner_account_id = $1 AND status = 'active' AND hidden_from_steepin IS NOT TRUE
+         ORDER BY schedule_position ASC NULLS LAST, name ASC, id ASC FOR UPDATE`,
+        [ownerAccountId],
+      );
+      if (!sameOrder(current.rows.map(row => row.id), expectedIds)) {
+        await client.query("ROLLBACK");
+        return false;
+      }
+
+      await client.query(
+        `UPDATE employees e
+         SET schedule_position = CASE WHEN $3::boolean THEN NULL ELSE ordered.position::int END
+         FROM unnest($2::int[]) WITH ORDINALITY AS ordered(employee_id, position)
+         WHERE e.owner_account_id = $1 AND e.id = ordered.employee_id
+           AND e.status = 'active' AND e.hidden_from_steepin IS NOT TRUE`,
+        [ownerAccountId, employeeIds ?? expectedIds, employeeIds === null],
+      );
+      await client.query("COMMIT");
+      return true;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async getEmployee(id: number): Promise<Employee | undefined> {

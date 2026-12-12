@@ -45,6 +45,7 @@ export async function runMigrations() {
   await pool.query(`UPDATE accounts SET round_clock_times_enabled = false WHERE round_clock_times_enabled IS NULL`);
   await pool.query(`ALTER TABLE employees ADD COLUMN IF NOT EXISTS subscription_pending_since timestamp`);
   await pool.query(`ALTER TABLE employees ADD COLUMN IF NOT EXISTS archived_at timestamp`);
+  await pool.query(`ALTER TABLE employees ADD COLUMN IF NOT EXISTS schedule_position integer`);
   await pool.query(`ALTER TABLE employees ADD COLUMN IF NOT EXISTS created_at timestamp DEFAULT now()`);
   await pool.query(`UPDATE employees SET created_at = NOW() WHERE created_at IS NULL`);
   await pool.query(

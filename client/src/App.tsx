@@ -8,10 +8,11 @@ import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { AppSidebar } from "@/components/app-sidebar";
 import { ThemeProvider } from "@/components/theme-provider";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { MobileHeader, MobileBottomNav } from "@/components/mobile-nav";
+import { MobileBottomNav } from "@/components/mobile-nav";
 import { AuthProvider, useAuth } from "@/lib/auth";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { useManagerLiveSync } from "@/hooks/use-manager-live-sync";
+import { useScheduleFullscreenActive } from "@/hooks/use-schedule-fullscreen";
 import Dashboard from "@/pages/dashboard";
 
 const LoginPage = lazy(() => import("@/pages/login"));
@@ -80,6 +81,7 @@ function AuthenticatedRouter() {
 
 function AuthenticatedLayout() {
   const { isAdmin, isManager } = useAuth();
+  const fullscreen = useScheduleFullscreenActive();
   useManagerLiveSync(isAdmin || isManager);
   const style = {
     "--sidebar-width": "15rem",
@@ -130,25 +132,25 @@ function AuthenticatedLayout() {
   return (
     <SidebarProvider style={style as CSSProperties}>
       <div className="flex h-screen w-full overflow-hidden" style={{ height: "100dvh" }}>
-        <div className="hidden md:block">
+        <div className={fullscreen ? "hidden" : "hidden md:block"}>
           <AppSidebar />
         </div>
 
-        <div className="flex flex-col flex-1 min-w-0">
-          <MobileHeader />
-
-          <header className="hidden md:flex items-center justify-between gap-2 p-2 border-b sticky top-0 z-50 bg-background">
+        <div className="flex flex-col flex-1 min-w-0 pt-[env(safe-area-inset-top)]">
+          {!fullscreen && <header className="hidden md:flex items-center justify-between gap-2 p-2 border-b sticky top-0 z-50 bg-background">
             <SidebarTrigger data-testid="button-sidebar-toggle" />
             <ThemeToggle />
-          </header>
+          </header>}
 
-          <main className="flex-1 overflow-hidden pb-mobile-nav md:pb-0">
+          <main className={fullscreen
+            ? "flex-1 overflow-hidden safe-area-bottom pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
+            : "flex-1 overflow-hidden pb-mobile-nav md:pb-0"}>
             <AuthenticatedRouter />
           </main>
         </div>
       </div>
 
-      <MobileBottomNav />
+      {!fullscreen && <MobileBottomNav />}
     </SidebarProvider>
   );
 }

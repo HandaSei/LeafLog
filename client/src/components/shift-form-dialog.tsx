@@ -6,12 +6,12 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { isActiveUnarchivedEmployee } from "@/lib/employees";
+import { inScheduleOrder } from "@shared/schedule-order";
 import { useToast } from "@/hooks/use-toast";
 import type { Employee, Shift, CustomRole } from "@shared/schema";
 import {
   Dialog,
   DialogContent,
-  DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
@@ -144,7 +144,7 @@ export function ShiftFormDialog({
     /^\d{2}:\d{2}$/.test(watchedEndTime) &&
     watchedEndTime < watchedStartTime;
 
-  const activeEmployees = employees.filter(isActiveUnarchivedEmployee);
+  const activeEmployees = inScheduleOrder(employees.filter(isActiveUnarchivedEmployee));
 
   useEffect(() => {
     if (!open || isEditing) return;
@@ -299,15 +299,17 @@ export function ShiftFormDialog({
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="sm:max-w-[480px]">
-          <DialogHeader>
+        <DialogContent
+          className="sm:max-w-[480px]"
+          fixedHeader={
             <DialogTitle data-testid="text-shift-form-title">
               {isEditing ? "Edit Shift" : "Create New Shift"}
             </DialogTitle>
-          </DialogHeader>
+          }
+        >
           <Form {...form}>
             {employees.length === 0 ? (
-              <div className="py-10 flex flex-col items-center text-center">
+              <div className="overflow-y-auto overscroll-contain p-6 flex flex-col items-center text-center">
                 <AlertCircle className="w-12 h-12 text-amber-500 mb-4" />
                 <h3 className="text-lg font-semibold mb-2">No employees found</h3>
                 <p className="text-sm text-muted-foreground mb-6 max-w-[300px]">
@@ -324,7 +326,7 @@ export function ShiftFormDialog({
                 </Button>
               </div>
             ) : (
-              <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+              <form onSubmit={form.handleSubmit(onSubmit)} className="min-h-0 overflow-y-auto overscroll-contain space-y-4 p-4 sm:px-6">
                 <FormField
                   control={form.control}
                   name="employeeId"

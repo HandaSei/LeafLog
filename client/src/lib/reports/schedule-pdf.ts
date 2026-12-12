@@ -43,9 +43,7 @@ export async function exportSchedulePDF(
   const empMap = new Map<number, Employee>();
   allEmployees.forEach(e => empMap.set(e.id, e));
 
-  const selectedEmps = allEmployees
-    .filter(e => targetEmployeeIds.includes(e.id))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const selectedEmps = allEmployees.filter(e => targetEmployeeIds.includes(e.id));
 
   const shiftsByDateAndEmp = new Map<string, Shift[]>();
   allShifts.forEach(s => {

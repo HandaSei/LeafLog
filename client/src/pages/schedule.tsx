@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useRef } from "react";
+import { lazy, Suspense, useState, useMemo, useEffect, useRef } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -39,7 +39,10 @@ import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useAuth } from "@/lib/auth";
-import { ChevronLeft, ChevronRight, Plus, CalendarDays, MoreHorizontal, Pencil, Trash2, StickyNote, FileDown, Copy, Grid2X2, List } from "lucide-react";
+import { ChevronLeft, ChevronRight, Plus, CalendarDays, MoreHorizontal, Pencil, Trash2, StickyNote, FileDown, Copy, Grid2X2, List, Maximize, Minimize, ListOrdered } from "lucide-react";
+import { inScheduleOrder } from "@shared/schedule-order";
+import { useScheduleFullscreen } from "@/hooks/use-schedule-fullscreen";
+import { cn } from "@/lib/utils";
 import { ShiftFormDialog } from "@/components/shift-form-dialog";
 import { EmployeeAvatar } from "@/components/employee-avatar";
 import { formatTime, getDaysBetween } from "@/lib/constants";
@@ -50,6 +53,7 @@ import { useToday } from "@/hooks/use-today";
 import { usePersistedState, dateSerializer } from "@/hooks/use-persisted-state";
 
 const WEEK_OPTIONS = { weekStartsOn: 1 as const };
+const EmployeeOrderDialog = lazy(() => import("@/components/schedule/employee-order-dialog"));
 
 type SubscriptionAccess = {
   adminExempt?: boolean;
@@ -69,6 +73,9 @@ function getDefaultDateKeyForWeek(dateInWeek: Date, today: Date) {
 }
 
 export default function Schedule() {
+  const { isAdmin, isManager } = useAuth();
+  const { fullscreen, toggleFullscreen } = useScheduleFullscreen();
+  const [ordering, setOrdering] = useState(false);
   const today = useToday();
   const todayKey = toDateKey(today);
   const previousTodayKeyRef = useRef(todayKey);
@@ -188,10 +195,12 @@ export default function Schedule() {
     },
   });
 
-  const visibleEmployees = useMemo(
+  const activeEmployees = useMemo(
     () => employees.filter(isActiveUnarchivedEmployee),
     [employees]
   );
+  const visibleEmployees = useMemo(() => inScheduleOrder(activeEmployees), [activeEmployees]);
+  const hasEmployeeOrder = visibleEmployees.some(e => e.schedulePosition != null);
 
   const employeeMap = useMemo(() => {
     const map = new Map<number, Employee>();
@@ -200,8 +209,13 @@ export default function Schedule() {
   }, [visibleEmployees]);
 
   const visibleShifts = useMemo(
-    () => shifts.filter((s) => employeeMap.has(s.employeeId)),
-    [shifts, employeeMap]
+    () => {
+      const visible = shifts.filter((s) => employeeMap.has(s.employeeId));
+      if (!hasEmployeeOrder) return visible;
+      const ranks = new Map(visibleEmployees.map((e, i) => [e.id, i]));
+      return visible.sort((a, b) => ranks.get(a.employeeId)! - ranks.get(b.employeeId)!);
+    },
+    [shifts, employeeMap, hasEmployeeOrder, visibleEmployees]
   );
 
   const shiftsByDate = useMemo(() => {
@@ -247,100 +261,146 @@ export default function Schedule() {
 
   const isLoading = shiftsLoading || employeesLoading;
   const isUpdating = !isLoading && (shiftsFetching || employeesFetching);
+  const showGrid = fullscreen || scheduleView === "week";
+  const fullscreenLabel = fullscreen ? "Exit full screen" : "Full-screen week";
+  const orderControl = (isManager || isAdmin) && (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-9 px-2"
+          aria-label="Reorder employees"
+          disabled={activeEmployees.length < 2 && !hasEmployeeOrder}
+          onClick={() => setOrdering(true)}
+          data-testid="button-reorder-employees"
+        >
+          <ListOrdered />
+          <span className={fullscreen ? "hidden sm:inline" : "hidden min-[350px]:inline sm:hidden lg:inline"}>Reorder</span>
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>Reorder employees</TooltipContent>
+    </Tooltip>
+  );
+  const periodControls = (
+    <div className={cn("flex min-w-0 items-center justify-between", fullscreen ? "flex-1 sm:max-w-xs" : "sm:gap-1")}>
+      <Button size="icon" variant="ghost" className="shrink-0" aria-label="Previous week" onClick={() => navigate(-1)} data-testid="button-prev-period">
+        <ChevronLeft />
+      </Button>
+      <div className="flex min-w-0 flex-col items-center text-center">
+        {!isCurrentWeek ? (
+          <button
+            onClick={() => {
+              setCurrentDate(today);
+              setSelectedDateKey(todayKey);
+            }}
+            className="text-[11px] font-medium text-primary hover:underline"
+            data-testid="button-today"
+          >
+            {fullscreen ? "Today" : `${weekLabel} / Today`}
+          </button>
+        ) : (
+          <span className="text-[10px] font-bold uppercase text-muted-foreground">{weekLabel}</span>
+        )}
+        <span className={cn("font-bold", fullscreen ? "text-xs sm:text-sm" : "text-sm")} data-testid="text-date-range">
+          {format(days[0], "MMM d")} &ndash; {format(days[6], "MMM d")}<span className={fullscreen && days[6].getFullYear() === today.getFullYear() ? "hidden sm:inline" : undefined}>, {format(days[6], "yyyy")}</span>
+        </span>
+      </div>
+      <Button size="icon" variant="ghost" className="shrink-0" aria-label="Next week" onClick={() => navigate(1)} data-testid="button-next-period">
+        <ChevronRight />
+      </Button>
+    </div>
+  );
 
   return (
-    <div className="schedule-layout flex flex-col h-full">
-      <div className="flex flex-col gap-4 p-4 border-b bg-muted/20">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <CalendarDays className="w-5 h-5 text-primary" />
-            <h2 className="text-xl font-bold tracking-tight" data-testid="text-schedule-title">Schedule</h2>
+    <div className="schedule-layout flex h-full min-h-0 flex-col overflow-hidden" data-fullscreen={fullscreen}>
+      <div className={cn("schedule-toolbar flex shrink-0 flex-col border-b bg-muted/20", fullscreen ? "px-1.5 py-1" : "gap-2 p-3 sm:px-4")}>
+        <div className="flex items-center justify-between gap-1">
+          {!fullscreen && (
+            <div className="flex min-w-0 items-center gap-2">
+              <CalendarDays className="h-5 w-5 shrink-0 text-primary" />
+              <h2 className="text-xl font-bold" data-testid="text-schedule-title">Schedule</h2>
+            </div>
+          )}
+          {fullscreen && periodControls}
+          <div className="flex shrink-0 items-center gap-1">
+            {fullscreen && orderControl}
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button variant="outline" size="icon" aria-label={fullscreenLabel}
+                  onClick={toggleFullscreen} data-testid="button-schedule-fullscreen">
+                  {fullscreen ? <Minimize /> : <Maximize />}
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{fullscreenLabel}</TooltipContent>
+            </Tooltip>
+            <Button
+              size={fullscreen ? "icon" : "sm"}
+              className="h-9 gap-1 font-semibold"
+              onClick={() => handleAddShift(selectedDateStr)}
+              aria-label="Add Shift"
+              data-testid="button-add-shift-header"
+            >
+              <Plus /> {!fullscreen && "Add Shift"}
+            </Button>
           </div>
-          <Button
-            variant="default"
-            size="sm"
-            className="font-bold shadow-sm gap-1.5 px-4 h-9 bg-primary"
-            onClick={() => handleAddShift(selectedDateStr)}
-            data-testid={`button-add-shift-header`}
-          >
-            <Plus className="w-4 h-4" /> Add Shift
-          </Button>
         </div>
 
-        <div className="flex flex-col gap-3 bg-background rounded-lg border p-3 shadow-sm">
+        {!fullscreen && (
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex rounded-md border bg-muted/40 p-0.5" role="group" aria-label="Schedule view">
-              <Button variant={scheduleView === "week" ? "secondary" : "ghost"} size="sm" className="h-8 gap-1.5" aria-pressed={scheduleView === "week"} onClick={() => setScheduleView("week")}>
-                <Grid2X2 className="h-4 w-4" /> Week
+            <div className="inline-flex rounded-md border bg-background p-0.5" role="group" aria-label="Schedule view">
+              <Button variant={scheduleView === "week" ? "secondary" : "ghost"} size="sm" className="h-8 gap-1 px-2" aria-pressed={scheduleView === "week"} onClick={() => setScheduleView("week")}>
+                <Grid2X2 /> Week
               </Button>
-              <Button variant={scheduleView === "day" ? "secondary" : "ghost"} size="sm" className="h-8 gap-1.5" aria-pressed={scheduleView === "day"} onClick={() => setScheduleView("day")}>
-                <List className="h-4 w-4" /> Day
+              <Button variant={scheduleView === "day" ? "secondary" : "ghost"} size="sm" className="h-8 gap-1 px-2" aria-pressed={scheduleView === "day"} onClick={() => setScheduleView("day")}>
+                <List /> Day
               </Button>
             </div>
-            <div className="flex flex-wrap justify-end gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8 px-3 text-xs font-semibold gap-1.5"
-              onClick={handleCopyPreviousWeek}
-              disabled={copyPreviousWeek.isPending || subscriptionLoading}
-              data-testid="button-copy-previous-week"
-            >
-              <Copy className="w-3.5 h-3.5" />
-              {copyPreviousWeek.isPending ? "Copying..." : "Copy Previous Week"}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8 px-3 text-xs font-semibold gap-1.5"
-              onClick={() => setPdfDialogOpen(true)}
-              data-testid="button-schedule-pdf"
-            >
-              <FileDown className="w-3.5 h-3.5" /> Export PDF
-            </Button>
+            <div className="order-last w-full sm:order-none sm:w-auto">{periodControls}</div>
+            <div className="flex items-center gap-1">
+              {orderControl}
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-9 px-2"
+                    aria-label="Copy Previous Week"
+                    onClick={handleCopyPreviousWeek}
+                    disabled={copyPreviousWeek.isPending || subscriptionLoading}
+                    data-testid="button-copy-previous-week"
+                  >
+                    <Copy />
+                    <span className="hidden xl:inline">{copyPreviousWeek.isPending ? "Copying..." : "Copy Previous Week"}</span>
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Copy previous week</TooltipContent>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button variant="outline" size="sm" className="h-9 px-2" aria-label="Export PDF"
+                    onClick={() => setPdfDialogOpen(true)} data-testid="button-schedule-pdf">
+                    <FileDown /><span className="hidden xl:inline">Export PDF</span>
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Export PDF</TooltipContent>
+              </Tooltip>
             </div>
-          </div>
-          <div className="flex items-center justify-between border-t pt-2 mt-1">
-            <Button size="icon" variant="ghost" className="h-8 w-8" onClick={() => navigate(-1)} data-testid="button-prev-period">
-              <ChevronLeft className="w-4 h-4" />
-            </Button>
-            <div className="flex flex-col items-center">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">{weekLabel}</span>
-              <span className="text-sm font-bold" data-testid="text-date-range">
-                {format(days[0], "MMM d")} – {format(days[6], "MMM d, yyyy")}
-              </span>
-              {!isCurrentWeek && (
-                <button
-                  onClick={() => {
-                    setCurrentDate(today);
-                    setSelectedDateKey(todayKey);
-                  }}
-                  className="text-[10px] text-primary hover:underline font-medium"
-                  data-testid="button-today"
-                >
-                  → Today
-                </button>
-              )}
-            </div>
-            <Button size="icon" variant="ghost" className="h-8 w-8" onClick={() => navigate(1)} data-testid="button-next-period">
-              <ChevronRight className="w-4 h-4" />
-            </Button>
-          </div>
-        </div>
-      </div>
-
-      <div className="schedule-content flex-1 overflow-y-scroll custom-scrollbar scrollbar-gutter-stable">
-        {isUpdating && (
-          <div className="border-b px-4 py-1 text-[11px] text-muted-foreground">
-            Updating schedule...
           </div>
         )}
+      </div>
+
+      <div aria-busy={isUpdating} className={cn("schedule-content min-h-0 flex-1", showGrid
+        ? "flex flex-col overflow-hidden"
+        : "overflow-y-scroll custom-scrollbar scrollbar-gutter-stable")}>
+        {isUpdating && <span role="status" className="sr-only">Updating schedule...</span>}
         {isLoading ? (
           <div className="flex min-h-[220px] items-center justify-center px-4 text-sm text-muted-foreground">
             Loading schedule...
           </div>
-        ) : scheduleView === "week" ? (
+        ) : showGrid ? (
           <WeeklyScheduleGrid
+            compact={fullscreen}
             days={days}
             employees={visibleEmployees}
             shifts={visibleShifts}
@@ -362,6 +422,11 @@ export default function Schedule() {
         )}
       </div>
 
+      {ordering && (
+        <Suspense fallback={null}>
+          <EmployeeOrderDialog employees={activeEmployees} onClose={() => setOrdering(false)} />
+        </Suspense>
+      )}
       <ShiftFormDialog
         open={shiftDialogOpen}
         onOpenChange={setShiftDialogOpen}
@@ -405,6 +470,7 @@ export default function Schedule() {
 }
 
 interface WeeklyScheduleGridProps {
+  compact: boolean;
   days: Date[];
   employees: Employee[];
   shifts: Shift[];
@@ -413,7 +479,7 @@ interface WeeklyScheduleGridProps {
   onDeleteShift: (id: number) => void;
 }
 
-function WeeklyScheduleGrid({ days, employees, shifts, onAddShift, onEditShift, onDeleteShift }: WeeklyScheduleGridProps) {
+function WeeklyScheduleGrid({ compact, days, employees, shifts, onAddShift, onEditShift, onDeleteShift }: WeeklyScheduleGridProps) {
   const shiftsByCell = useMemo(() => {
     const cells = new Map<string, Shift[]>();
     for (const shift of shifts) {
@@ -430,27 +496,43 @@ function WeeklyScheduleGrid({ days, employees, shifts, onAddShift, onEditShift, 
     return <div className="px-4 py-12 text-center text-sm text-muted-foreground">No active employees to schedule.</div>;
   }
 
+  const dayWidth = compact ? 3.5 : 4.25;
+  const employeeWidth = compact ? 6 : 8.25;
   return (
-    <div className="px-4 pt-4 pb-20">
-      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-        <div>
-          <h3 className="text-sm font-semibold">Weekly schedule</h3>
-          <p className="text-xs text-muted-foreground">{employees.length} active {employees.length === 1 ? "employee" : "employees"} · {shifts.length} {shifts.length === 1 ? "shift" : "shifts"}</p>
+    <div className={cn("flex min-h-0 flex-1 flex-col", !compact && "px-2 pb-2 sm:px-4 sm:pb-4")}>
+      {!compact && (
+        <div className="schedule-summary flex shrink-0 items-center justify-between gap-2 px-1 py-2 text-xs text-muted-foreground">
+          <span>{employees.length} active {employees.length === 1 ? "employee" : "employees"}</span>
+          <span>{shifts.length} {shifts.length === 1 ? "shift" : "shifts"}</span>
         </div>
-        <span className="text-xs text-muted-foreground sm:hidden">Scroll sideways for more employees</span>
-      </div>
-      <div className="overflow-x-auto overscroll-x-contain rounded-md border custom-scrollbar" tabIndex={0} role="region" aria-label="Weekly schedule, scroll horizontally">
-        <table className="w-full border-separate border-spacing-0 text-left text-sm" data-testid="weekly-schedule-grid">
+      )}
+      <div
+        className={cn("isolate min-h-0 flex-1 overflow-auto overscroll-contain custom-scrollbar", !compact && "rounded-md border")}
+        style={{ scrollPaddingLeft: `${dayWidth}rem`, scrollPaddingTop: compact ? "4.25rem" : "4.75rem" }}
+        tabIndex={0}
+        role="region"
+        aria-label="Weekly schedule"
+      >
+        <table
+          className={cn("w-full table-fixed border-separate border-spacing-0 text-left text-sm", compact && "h-full")}
+          style={{ minWidth: `${dayWidth + employees.length * employeeWidth}rem` }}
+          data-testid="weekly-schedule-grid"
+        >
+          <colgroup>
+            <col style={{ width: `${dayWidth}rem` }} />
+            <col span={employees.length} />
+          </colgroup>
           <thead>
             <tr>
-              <th scope="col" className="sticky left-0 z-10 w-24 min-w-[6rem] border-b border-r bg-muted px-3 py-3 text-xs font-semibold text-muted-foreground">Day</th>
+              <th scope="col" className="sticky left-0 top-0 z-30 border-b border-r bg-muted px-2 text-center text-xs font-semibold text-muted-foreground">Day</th>
               {employees.map((employee) => (
-                <th scope="col" key={employee.id} className="w-40 min-w-[10rem] border-b border-r bg-muted/60 px-3 py-3 align-top last:border-r-0">
-                  <div className="flex items-center gap-2">
-                    <EmployeeAvatar name={employee.name} color={employee.color} size="sm" />
+                <th scope="col" key={employee.id}
+                  className={cn("sticky top-0 z-20 border-b border-r bg-muted last:border-r-0", compact ? "px-1 py-1.5" : "px-2 py-2.5")}>
+                  <div className={cn("flex items-center gap-2", compact && "justify-center text-center")}>
+                    {!compact && <EmployeeAvatar name={employee.name} color={employee.color} size="sm" />}
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold break-words">{employee.name}</div>
-                      <div className="text-[11px] font-normal text-muted-foreground break-words">{employee.role || "No Role"}</div>
+                      <div className="line-clamp-2 text-xs font-semibold [overflow-wrap:anywhere]" title={employee.name}>{employee.name}</div>
+                      <div className="truncate text-[11px] font-normal text-muted-foreground" title={employee.role || undefined}>{employee.role || "No Role"}</div>
                     </div>
                   </div>
                 </th>
@@ -460,50 +542,57 @@ function WeeklyScheduleGrid({ days, employees, shifts, onAddShift, onEditShift, 
           <tbody>
             {days.map((day) => {
               const date = toDateKey(day);
+              const today = isToday(day);
               return (
                 <tr key={date}>
-                  <th scope="row" className={`sticky left-0 z-10 border-b border-r px-3 py-3 align-top last:border-b-0 ${isToday(day) ? "bg-primary/15" : "bg-background"}`}>
-                    <span className="block text-xs font-semibold">{format(day, "EEE")}</span>
-                    <span className="block text-sm font-bold">{format(day, "MMM d")}</span>
-                    {isToday(day) && <span className="block text-[10px] font-normal text-primary">Today</span>}
+                  <th scope="row" aria-current={today ? "date" : undefined} aria-label={format(day, "EEEE, MMMM d")}
+                    className={cn("sticky left-0 z-10 border-b border-r text-center", compact ? "px-1 py-1" : "align-top px-1 py-3",
+                      today ? "bg-primary text-primary-foreground" : "bg-background")}>
+                    <span className="block text-xs font-medium">{format(day, "EEE")}</span>
+                    <span className="block text-sm font-bold">{format(day, compact ? "d" : "MMM d")}</span>
+                    {today && !compact && <span className="block text-[10px] font-normal">Today</span>}
                   </th>
                   {employees.map((employee) => {
                     const cell = shiftsByCell.get(`${date}:${employee.id}`) ?? [];
                     return (
-                      <td key={employee.id} className="border-b border-r bg-card px-2 py-2 align-top last:border-r-0">
-                        <div className="flex min-h-[4.5rem] flex-col gap-1">
+                      <td key={employee.id} className={cn("border-b border-r bg-card last:border-r-0",
+                        compact ? "p-1" : "align-top p-1.5")}>
+                        <div className={cn("flex flex-col gap-1", !compact && "min-h-16")}>
                           {cell.map((shift) => (
                             <DropdownMenu key={shift.id}>
                               <DropdownMenuTrigger asChild>
                                 <button
                                   type="button"
-                                  className="group flex w-full items-start justify-between gap-1 rounded-md border border-primary/20 bg-primary/10 px-2 py-1.5 text-left hover:bg-primary/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+                                  className={cn("flex w-full items-start gap-1 rounded-md border border-primary/20 bg-primary/10 hover:bg-primary/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary",
+                                    compact ? "min-h-9 items-center justify-center px-0.5 py-1 text-center" : "justify-between px-1.5 py-1.5 text-left")}
                                   aria-label={`Shift ${employee.name}, ${format(day, "EEE MMM d")}, ${formatTime(shift.startTime)} to ${formatTime(shift.endTime)}`}
                                   data-testid={`weekly-shift-${shift.id}`}
                                 >
                                   <span className="min-w-0">
-                                    <span className="block whitespace-nowrap text-xs font-semibold">{formatTime(shift.startTime)} - {formatTime(shift.endTime)}</span>
-                                    {shift.role && <span className="block break-words text-[11px] text-muted-foreground">{shift.role}</span>}
-                                    {shift.notes && <span className="mt-1 flex items-center gap-1 text-[10px] text-muted-foreground"><StickyNote className="h-3 w-3" /> Note</span>}
+                                    <span className="block text-xs font-semibold tabular-nums">{formatTime(shift.startTime)}<wbr />&ndash;{formatTime(shift.endTime)}</span>
+                                    {shift.role && (!compact || shift.role !== employee.role) && <span className="block [overflow-wrap:anywhere] text-[11px] text-muted-foreground">{shift.role}</span>}
+                                    {shift.notes && <span className={cn("flex items-center gap-1 text-[10px] text-muted-foreground", compact && "justify-center")}><StickyNote className="h-3 w-3" /> Note</span>}
                                   </span>
-                                  <MoreHorizontal className="h-4 w-4 shrink-0 text-muted-foreground" />
+                                  {!compact && <MoreHorizontal className="h-4 w-4 shrink-0 text-muted-foreground" />}
                                 </button>
                               </DropdownMenuTrigger>
                               <DropdownMenuContent align="end">
                                 <DropdownMenuItem onClick={() => onEditShift(shift)}><Pencil className="mr-2 h-4 w-4" /> Edit shift</DropdownMenuItem>
+                                {compact && <DropdownMenuItem onClick={() => onAddShift(date, employee.id)}><Plus /> Add another shift</DropdownMenuItem>}
                                 <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => onDeleteShift(shift.id)}><Trash2 className="mr-2 h-4 w-4" /> Delete shift</DropdownMenuItem>
                               </DropdownMenuContent>
                             </DropdownMenu>
                           ))}
-                          <button
+                          {(!compact || !cell.length) && <button
                             type="button"
                             onClick={() => onAddShift(date, employee.id)}
-                            className="flex min-h-9 w-full items-center justify-center gap-1 rounded-md border border-dashed border-border text-xs text-muted-foreground hover:border-primary hover:bg-primary/5 hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+                            className={cn("flex min-h-9 w-full items-center justify-center gap-1 rounded-md border border-dashed text-xs text-muted-foreground hover:border-primary hover:bg-primary/5 hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary",
+                              compact && "border-transparent")}
                             aria-label={`Add shift for ${employee.name} on ${format(day, "EEEE, MMM d")}`}
                             data-testid={`weekly-add-${date}-${employee.id}`}
                           >
-                            <Plus className="h-4 w-4" /> {cell.length ? "Add" : "Add shift"}
-                          </button>
+                            <Plus className="h-4 w-4" /> {!compact && (cell.length ? "Add" : "Add shift")}
+                          </button>}
                         </div>
                       </td>
                     );
@@ -859,7 +948,7 @@ function SchedulePdfDialog({ open, onOpenChange, shifts, employees, defaultStart
   }, [open, defaultStart, defaultEnd]);
 
   const activeEmployees = useMemo(() =>
-    employees.filter(isActiveUnarchivedEmployee).sort((a, b) => a.name.localeCompare(b.name)),
+    employees.filter(isActiveUnarchivedEmployee),
     [employees]
   );
 

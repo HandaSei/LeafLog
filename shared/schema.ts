@@ -85,6 +85,7 @@ export const employees = pgTable("employees", {
   customPayDays: text("custom_pay_days"),
   tierThresholdOnly: boolean("tier_threshold_only").default(false),
   hiddenFromSteepin: boolean("hidden_from_steepin").default(false),
+  schedulePosition: integer("schedule_position"),
   subscriptionPendingSince: timestamp("subscription_pending_since"),
   archivedAt: timestamp("archived_at"),
   createdAt: timestamp("created_at").defaultNow(),
@@ -166,6 +167,7 @@ export const insertEmployeeSchema = createInsertSchema(employees, {
   department: z.string().optional(),
   accessCode: z.string().min(4, "Passcode must be 4–6 digits").max(6, "Passcode must be 4–6 digits").regex(/^[0-9]+$/, "Passcode must be numeric").optional(),
 }).omit({
+  schedulePosition: true,
   subscriptionPendingSince: true,
   archivedAt: true,
   createdAt: true,
