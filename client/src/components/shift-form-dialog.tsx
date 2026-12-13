@@ -3,8 +3,11 @@ import { useEffect, useRef, useState } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { endOfWeek, format, parseISO, startOfWeek } from "date-fns";
 import { useLocation } from "wouter";
-import { apiRequest, queryClient } from "@/lib/queryClient";
+import { apiRequest } from "@/lib/queryClient";
+import { formatScheduledHours, projectedWeekMinutes, shiftMinutes } from "@/lib/schedule-hours";
+import { refreshSchedule, shiftRangeQuery, WEEK_OPTIONS } from "@/lib/schedule-queries";
 import { isActiveUnarchivedEmployee } from "@/lib/employees";
 import { inScheduleOrder } from "@shared/schedule-order";
 import { useToast } from "@/hooks/use-toast";
@@ -56,6 +59,23 @@ const shiftFormSchema = z.object({
 });
 
 type ShiftFormValues = z.infer<typeof shiftFormSchema>;
+
+function WeeklyProjection({ draft, editingId }: { draft: ShiftFormValues; editingId?: number }) {
+  const date = parseISO(draft.date);
+  const from = startOfWeek(date, WEEK_OPTIONS);
+  const to = endOfWeek(date, WEEK_OPTIONS);
+  const week = useQuery(shiftRangeQuery(format(from, "yyyy-MM-dd"), format(to, "yyyy-MM-dd")));
+  const total = week.data && !week.isError ? projectedWeekMinutes(week.data, draft, editingId) : null;
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-1 border-y py-2 text-xs">
+      <span className="text-muted-foreground">Week of {format(from, "MMM d")} after saving</span>
+      <output className="text-sm font-semibold tabular-nums" data-testid="projected-week-hours">
+        {total !== null ? formatScheduledHours(total) : week.isError ? "Unavailable" : "Loading..."}
+      </output>
+    </div>
+  );
+}
 
 type ShiftWarning = {
   title: string;
@@ -137,12 +157,13 @@ export function ShiftFormDialog({
   }, [open, shift, defaultDate, defaultEmployeeId]);
 
   const watchedEmployeeId = form.watch("employeeId");
+  const watchedDate = form.watch("date");
   const watchedStartTime = form.watch("startTime");
   const watchedEndTime = form.watch("endTime");
   const isOvernightShift =
     /^\d{2}:\d{2}$/.test(watchedStartTime) &&
     /^\d{2}:\d{2}$/.test(watchedEndTime) &&
-    watchedEndTime < watchedStartTime;
+    watchedEndTime <= watchedStartTime;
 
   const activeEmployees = inScheduleOrder(employees.filter(isActiveUnarchivedEmployee));
 
@@ -159,20 +180,15 @@ export function ShiftFormDialog({
     }
   }, [watchedEmployeeId, open]);
 
-  const toMinutes = (t: string) => {
-    const [h, m] = t.split(":").map(Number);
-    return h * 60 + m;
-  };
-
   const mutation = useMutation({
-    mutationFn: async (values: ShiftFormValues & { allowProximity?: boolean }) => {
-      if (isEditing) {
-        return apiRequest("PATCH", `/api/shifts/${shift.id}`, values);
-      }
-      return apiRequest("POST", "/api/shifts", values);
+    mutationFn: async (values: ShiftFormValues & { allowProximity?: boolean }): Promise<Shift> => {
+      const response = isEditing
+        ? await apiRequest("PATCH", `/api/shifts/${shift.id}`, values)
+        : await apiRequest("POST", "/api/shifts", values);
+      return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/shifts"] });
+    onSuccess: (saved) => {
+      refreshSchedule({ saved: [saved] });
       toast({
         title: isEditing ? "Shift updated" : "Shift created",
         description: isEditing
@@ -257,12 +273,8 @@ export function ShiftFormDialog({
   };
 
   const onSubmit = (values: ShiftFormValues) => {
-    const start = toMinutes(values.startTime);
-    const end = toMinutes(values.endTime);
-    const durationMinutes = end <= start ? end + 1440 - start : end - start;
-    const durationHours = Math.floor(durationMinutes / 60);
-    const durationMins = durationMinutes % 60;
-    const durationLabel = durationMins > 0 ? `${durationHours}h ${durationMins}m` : `${durationHours}h`;
+    const durationMinutes = shiftMinutes(values.startTime, values.endTime);
+    const durationLabel = formatScheduledHours(durationMinutes);
 
     if (durationMinutes > 900 && !pendingData.current) {
       pendingData.current = values;
@@ -467,6 +479,12 @@ export function ShiftFormDialog({
                     )}
                   />
                 </div>
+                {open && Number(watchedEmployeeId) > 0 && watchedDate && (
+                  <WeeklyProjection
+                    draft={{ ...form.getValues(), employeeId: Number(watchedEmployeeId) }}
+                    editingId={shift?.id}
+                  />
+                )}
                 <FormField
                   control={form.control}
                   name="notes"

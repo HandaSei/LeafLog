@@ -1,8 +1,10 @@
 import { lazy, Suspense, useState, useMemo, useEffect, useRef } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { apiRequest, queryClient } from "@/lib/queryClient";
+import { apiRequest } from "@/lib/queryClient";
+import { formatScheduledHours, minutesByEmployee, scheduledMinutes } from "@/lib/schedule-hours";
+import { refreshSchedule, shiftRangeQuery, WEEK_OPTIONS } from "@/lib/schedule-queries";
 import { useToast } from "@/hooks/use-toast";
-import { format, startOfWeek, endOfWeek, addWeeks, subWeeks, parseISO, isToday, differenceInMinutes, isSameWeek, differenceInCalendarWeeks } from "date-fns";
+import { format, startOfWeek, endOfWeek, addWeeks, subWeeks, parseISO, isToday, isSameWeek, differenceInCalendarWeeks } from "date-fns";
 import type { Shift, Employee, CustomRole } from "@shared/schema";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -25,7 +27,6 @@ import {
 import {
   Tooltip,
   TooltipContent,
-  TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import {
@@ -44,6 +45,7 @@ import { inScheduleOrder } from "@shared/schedule-order";
 import { useScheduleFullscreen } from "@/hooks/use-schedule-fullscreen";
 import { cn } from "@/lib/utils";
 import { ShiftFormDialog } from "@/components/shift-form-dialog";
+import { EmployeeNavigator } from "@/components/schedule/employee-navigator";
 import { EmployeeAvatar } from "@/components/employee-avatar";
 import { formatTime, getDaysBetween } from "@/lib/constants";
 import { isActiveUnarchivedEmployee } from "@/lib/employees";
@@ -52,7 +54,6 @@ import { exportSchedulePDF } from "@/lib/reports/schedule-pdf";
 import { useToday } from "@/hooks/use-today";
 import { usePersistedState, dateSerializer } from "@/hooks/use-persisted-state";
 
-const WEEK_OPTIONS = { weekStartsOn: 1 as const };
 const EmployeeOrderDialog = lazy(() => import("@/components/schedule/employee-order-dialog"));
 
 type SubscriptionAccess = {
@@ -142,13 +143,8 @@ export default function Schedule() {
   const selectedDay = days[selectedDayIndex];
   const selectedDateStr = format(selectedDay, "yyyy-MM-dd");
 
-  const { data: shifts = [], isLoading: shiftsLoading, isFetching: shiftsFetching } = useQuery<Shift[]>({
-    queryKey: ["/api/shifts", "range", shiftsFrom, shiftsTo],
-    queryFn: async () => {
-      const res = await apiRequest("GET", `/api/shifts?from=${shiftsFrom}&to=${shiftsTo}`);
-      return res.json();
-    },
-  });
+  const shiftsQuery = useQuery(shiftRangeQuery(shiftsFrom, shiftsTo));
+  const { data: shifts = [], isLoading: shiftsLoading, isFetching: shiftsFetching } = shiftsQuery;
 
   const { data: employees = [], isLoading: employeesLoading, isFetching: employeesFetching } = useQuery<Employee[]>({
     queryKey: ["/api/employees"],
@@ -168,8 +164,8 @@ export default function Schedule() {
       });
       return res.json();
     },
-    onSuccess: (data: { copied: number }) => {
-      queryClient.invalidateQueries({ queryKey: ["/api/shifts"] });
+    onSuccess: (data: { copied: number; shifts: Shift[] }) => {
+      refreshSchedule({ saved: data.shifts });
       toast({
         title: "Schedule copied",
         description: `${data.copied} shift${data.copied === 1 ? "" : "s"} copied into this week.`,
@@ -184,8 +180,8 @@ export default function Schedule() {
     mutationFn: async (id: number) => {
       return apiRequest("DELETE", `/api/shifts/${id}`);
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/shifts"] });
+    onSuccess: (_, id) => {
+      refreshSchedule({ deletedId: id });
       toast({ title: "Shift deleted", description: "The shift has been removed." });
       setPendingDeleteId(null);
     },
@@ -227,6 +223,7 @@ export default function Schedule() {
     });
     return map;
   }, [visibleShifts]);
+  const weekMinutes = useMemo(() => minutesByEmployee(visibleShifts), [visibleShifts]);
 
   const navigate = (direction: number) => {
     const nextDate = direction > 0 ? addWeeks(currentDate, 1) : subWeeks(currentDate, 1);
@@ -317,7 +314,7 @@ export default function Schedule() {
       <div className={cn("schedule-toolbar flex shrink-0 flex-col border-b bg-muted/20", fullscreen ? "px-1.5 py-1" : "gap-2 p-3 sm:px-4")}>
         <div className="flex items-center justify-between gap-1">
           {!fullscreen && (
-            <div className="flex min-w-0 items-center gap-2">
+            <div className="schedule-heading flex min-w-0 items-center gap-2">
               <CalendarDays className="h-5 w-5 shrink-0 text-primary" />
               <h2 className="text-xl font-bold" data-testid="text-schedule-title">Schedule</h2>
             </div>
@@ -347,7 +344,7 @@ export default function Schedule() {
         </div>
 
         {!fullscreen && (
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="schedule-commands flex flex-wrap items-center justify-between gap-2">
             <div className="inline-flex rounded-md border bg-background p-0.5" role="group" aria-label="Schedule view">
               <Button variant={scheduleView === "week" ? "secondary" : "ghost"} size="sm" className="h-8 gap-1 px-2" aria-pressed={scheduleView === "week"} onClick={() => setScheduleView("week")}>
                 <Grid2X2 /> Week
@@ -394,7 +391,12 @@ export default function Schedule() {
         ? "flex flex-col overflow-hidden"
         : "overflow-y-scroll custom-scrollbar scrollbar-gutter-stable")}>
         {isUpdating && <span role="status" className="sr-only">Updating schedule...</span>}
-        {isLoading ? (
+        {shiftsQuery.isError && !shiftsQuery.data ? (
+          <div className="flex items-center justify-center gap-2 p-4 text-sm" role="alert">
+            Could not load this week.
+            <Button size="sm" variant="outline" onClick={() => shiftsQuery.refetch()}>Retry</Button>
+          </div>
+        ) : isLoading ? (
           <div className="flex min-h-[220px] items-center justify-center px-4 text-sm text-muted-foreground">
             Loading schedule...
           </div>
@@ -402,6 +404,7 @@ export default function Schedule() {
           <WeeklyScheduleGrid
             compact={fullscreen}
             days={days}
+            weekMinutes={weekMinutes}
             employees={visibleEmployees}
             shifts={visibleShifts}
             onAddShift={handleAddShift}
@@ -411,6 +414,7 @@ export default function Schedule() {
         ) : (
           <WeekView
             days={days}
+            weekMinutes={weekMinutes}
             shiftsByDate={shiftsByDate}
             employeeMap={employeeMap}
             selectedDayIndex={selectedDayIndex}
@@ -472,6 +476,7 @@ export default function Schedule() {
 interface WeeklyScheduleGridProps {
   compact: boolean;
   days: Date[];
+  weekMinutes: Map<number, number>;
   employees: Employee[];
   shifts: Shift[];
   onAddShift: (date: string, employeeId: number) => void;
@@ -479,7 +484,8 @@ interface WeeklyScheduleGridProps {
   onDeleteShift: (id: number) => void;
 }
 
-function WeeklyScheduleGrid({ compact, days, employees, shifts, onAddShift, onEditShift, onDeleteShift }: WeeklyScheduleGridProps) {
+function WeeklyScheduleGrid({ compact, days, weekMinutes, employees, shifts, onAddShift, onEditShift, onDeleteShift }: WeeklyScheduleGridProps) {
+  const viewport = useRef<HTMLDivElement>(null);
   const shiftsByCell = useMemo(() => {
     const cells = new Map<string, Shift[]>();
     for (const shift of shifts) {
@@ -500,15 +506,11 @@ function WeeklyScheduleGrid({ compact, days, employees, shifts, onAddShift, onEd
   const employeeWidth = compact ? 6 : 8.25;
   return (
     <div className={cn("flex min-h-0 flex-1 flex-col", !compact && "px-2 pb-2 sm:px-4 sm:pb-4")}>
-      {!compact && (
-        <div className="schedule-summary flex shrink-0 items-center justify-between gap-2 px-1 py-2 text-xs text-muted-foreground">
-          <span>{employees.length} active {employees.length === 1 ? "employee" : "employees"}</span>
-          <span>{shifts.length} {shifts.length === 1 ? "shift" : "shifts"}</span>
-        </div>
-      )}
+      <EmployeeNavigator viewport={viewport} total={employees.length} shifts={shifts.length} />
       <div
-        className={cn("isolate min-h-0 flex-1 overflow-auto overscroll-contain custom-scrollbar", !compact && "rounded-md border")}
-        style={{ scrollPaddingLeft: `${dayWidth}rem`, scrollPaddingTop: compact ? "4.25rem" : "4.75rem" }}
+        ref={viewport}
+        className={cn("schedule-grid isolate min-h-0 flex-1 overflow-auto overscroll-contain custom-scrollbar", !compact && "rounded-md border")}
+        style={{ scrollPaddingLeft: `${dayWidth}rem` }}
         tabIndex={0}
         role="region"
         aria-label="Weekly schedule"
@@ -524,15 +526,22 @@ function WeeklyScheduleGrid({ compact, days, employees, shifts, onAddShift, onEd
           </colgroup>
           <thead>
             <tr>
-              <th scope="col" className="sticky left-0 top-0 z-30 border-b border-r bg-muted px-2 text-center text-xs font-semibold text-muted-foreground">Day</th>
+              <th scope="col" className="sticky left-0 top-0 z-30 border-b border-r bg-muted px-1 text-center text-xs font-semibold text-muted-foreground">
+                Day
+                {!compact && <span className="block text-[11px] font-normal sm:hidden">{shifts.length} {shifts.length === 1 ? "shift" : "shifts"}</span>}
+              </th>
               {employees.map((employee) => (
                 <th scope="col" key={employee.id}
                   className={cn("sticky top-0 z-20 border-b border-r bg-muted last:border-r-0", compact ? "px-1 py-1.5" : "px-2 py-2.5")}>
                   <div className={cn("flex items-center gap-2", compact && "justify-center text-center")}>
                     {!compact && <EmployeeAvatar name={employee.name} color={employee.color} size="sm" />}
                     <div className="min-w-0">
-                      <div className="line-clamp-2 text-xs font-semibold [overflow-wrap:anywhere]" title={employee.name}>{employee.name}</div>
-                      <div className="truncate text-[11px] font-normal text-muted-foreground" title={employee.role || undefined}>{employee.role || "No Role"}</div>
+                      <div className="schedule-name line-clamp-2 text-xs font-semibold [overflow-wrap:anywhere]" title={employee.name}>{employee.name}</div>
+                      <div className="schedule-role truncate text-[11px] font-normal text-muted-foreground" title={employee.role || undefined}>{employee.role || "No Role"}</div>
+                      <div className="text-xs font-semibold tabular-nums text-foreground" title="Scheduled hours this week">
+                        <span className="text-[11px] font-normal text-muted-foreground">Week </span>
+                        <span className="whitespace-nowrap" data-testid={`week-hours-${employee.id}`}>{formatScheduledHours(weekMinutes.get(employee.id) ?? 0)}</span>
+                      </div>
                     </div>
                   </div>
                 </th>
@@ -609,6 +618,7 @@ function WeeklyScheduleGrid({ compact, days, employees, shifts, onAddShift, onEd
 
 interface CalendarViewProps {
   days: Date[];
+  weekMinutes: Map<number, number>;
   shiftsByDate: Map<string, Shift[]>;
   employeeMap: Map<number, Employee>;
   selectedDayIndex: number;
@@ -618,7 +628,7 @@ interface CalendarViewProps {
   onDeleteShift: (id: number) => void;
 }
 
-function WeekView({ days, shiftsByDate, employeeMap, selectedDayIndex, onSelectDayIndex, onAddShift, onEditShift, onDeleteShift }: CalendarViewProps) {
+function WeekView({ days, weekMinutes, shiftsByDate, employeeMap, selectedDayIndex, onSelectDayIndex, onAddShift, onEditShift, onDeleteShift }: CalendarViewProps) {
   const { isManager, isAdmin } = useAuth();
   const showHours = isManager || isAdmin;
   const { data: customRoles = [] } = useQuery<CustomRole[]>({ queryKey: ["/api/roles"] });
@@ -636,30 +646,18 @@ function WeekView({ days, shiftsByDate, employeeMap, selectedDayIndex, onSelectD
     return map;
   }, [dayShifts]);
 
-  const totalHours = dayShifts.reduce((acc, shift) => {
-    const start = parseISO(`${shift.date}T${shift.startTime}`);
-    const end = parseISO(`${shift.date}T${shift.endTime}`);
-    let diff = (end.getTime() - start.getTime()) / (1000 * 60 * 60);
-    if (diff < 0) diff += 24;
-    return acc + diff;
-  }, 0);
+  const dayMinutes = useMemo(() => minutesByEmployee(dayShifts), [dayShifts]);
+  const totalHours = Array.from(dayMinutes.values()).reduce((acc, mins) => acc + mins, 0) / 60;
 
   const dayTotalPay = useMemo(() => {
     let total = 0;
-    shiftsByEmployee.forEach((empShifts, empId) => {
+    dayMinutes.forEach((mins, empId) => {
       const emp = employeeMap.get(empId);
       if (!emp || !hasPayConfig(emp)) return;
-      const mins = empShifts.reduce((acc, s) => {
-        const start = parseISO(`${s.date}T${s.startTime}`);
-        const end = parseISO(`${s.date}T${s.endTime}`);
-        let diff = differenceInMinutes(end, start);
-        if (diff < 0) diff += 1440;
-        return acc + diff;
-      }, 0);
       total += calculateDayPay(emp, selectedDateStr, mins / 60, 0);
     });
     return total;
-  }, [shiftsByEmployee, employeeMap, selectedDateStr]);
+  }, [dayMinutes, employeeMap, selectedDateStr]);
 
   return (
     <div className="flex min-h-full flex-col gap-4 pb-20 px-4 pt-4">
@@ -733,16 +731,7 @@ function WeekView({ days, shiftsByDate, employeeMap, selectedDayIndex, onSelectD
         ) : (
           Array.from(shiftsByEmployee.entries()).map(([empId, empShifts]) => {
             const emp = employeeMap.get(empId);
-            const empTotalMins = empShifts.reduce((acc, s) => {
-              const start = parseISO(`${s.date}T${s.startTime}`);
-              const end = parseISO(`${s.date}T${s.endTime}`);
-              let diff = differenceInMinutes(end, start);
-              if (diff < 0) diff += 1440;
-              return acc + diff;
-            }, 0);
-            const empH = Math.floor(empTotalMins / 60);
-            const empM = empTotalMins % 60;
-            const empDurationLabel = empM === 0 ? `${empH}h total` : `${empH}h ${empM}m total`;
+            const empTotalMins = dayMinutes.get(empId) ?? 0;
             const empPay = emp && hasPayConfig(emp) ? calculateDayPay(emp, selectedDateStr, empTotalMins / 60, 0) : 0;
             
             return (
@@ -754,13 +743,14 @@ function WeekView({ days, shiftsByDate, employeeMap, selectedDayIndex, onSelectD
                 <EmployeeAvatar name={emp?.name || "?"} color={emp?.color || "#3B82F6"} size="sm" />
                 <div className="flex-1 min-w-0">
                   <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:gap-4">
-                    <div className="min-w-0 sm:shrink-0 sm:border-r sm:pr-3 sm:min-w-[80px]">
+                    <div className="min-w-0 sm:shrink-0 sm:border-r sm:pr-3 sm:min-w-[80px] sm:max-w-[35%] [overflow-wrap:anywhere]">
                       <span className="text-xs font-semibold break-words block">{emp?.name || "Unknown"}</span>
                       <span className="text-[10px] text-muted-foreground">{emp?.role || "No Role"}</span>
+                      <span className="block text-xs tabular-nums text-muted-foreground">Week: {formatScheduledHours(weekMinutes.get(empId) ?? 0)}</span>
                     </div>
                     <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:flex-wrap sm:gap-4">
                       {empShifts.map((shift, idx) => {
-                        const dur = shiftDuration(shift.startTime, shift.endTime);
+                        const dur = formatScheduledHours(scheduledMinutes(shift));
                         const roleColor = shift.role
                           ? (customRoles.find(r => r.name === shift.role)?.color || shift.color || emp?.color)
                           : (emp?.color || "#9CA3AF");
@@ -803,7 +793,7 @@ function WeekView({ days, shiftsByDate, employeeMap, selectedDayIndex, onSelectD
                       })}
                     </div>
                     <span className="text-xs font-bold text-muted-foreground ml-auto flex-shrink-0 pl-2">
-                      {empH > 0 || empM > 0 ? (empM === 0 ? `${empH}h` : `${empH}h ${empM}m`) : ""}
+                      {formatScheduledHours(empTotalMins)}
                       {showHours && empPay > 0 && (
                         <span className="ml-2 text-[10px] font-semibold text-muted-foreground" data-testid={`text-emp-pay-${empId}`}>{formatCurrency(empPay)}</span>
                       )}
@@ -817,107 +807,6 @@ function WeekView({ days, shiftsByDate, employeeMap, selectedDayIndex, onSelectD
       </div>
     </div>
   );
-}
-
-interface ShiftCardProps {
-  shift: Shift;
-  employee?: Employee;
-  customRoles?: CustomRole[];
-  showEmployee?: boolean;
-  onEdit: (shift: Shift) => void;
-  onDelete: (id: number) => void;
-}
-
-function shiftDuration(startTime: string, endTime: string): string {
-  const start = parseISO(`2000-01-01T${startTime}`);
-  const end = parseISO(`2000-01-01T${endTime}`);
-  let mins = differenceInMinutes(end, start);
-  if (mins < 0) mins += 1440;
-  const h = Math.floor(mins / 60);
-  const m = mins % 60;
-  return m === 0 ? `${h}h` : `${h}h ${m}m`;
-}
-
-function ShiftCard({ shift, employee, customRoles = [], showEmployee = true, onEdit, onDelete }: ShiftCardProps) {
-  const bgColor = (shift.role ? (customRoles.find(r => r.name === shift.role)?.color || shift.color || employee?.color) : (employee?.color || "#9CA3AF")) || "#9CA3AF";
-  const duration = shiftDuration(shift.startTime, shift.endTime);
-  const isOvernight = shift.endTime < shift.startTime;
-
-  return (
-    <TooltipProvider>
-      <div
-        className="rounded-md px-2 py-1.5 text-white group relative cursor-pointer"
-        style={{ backgroundColor: bgColor }}
-        data-testid={`shift-card-${shift.id}`}
-      >
-        <div className="flex items-start justify-between gap-1">
-          <div className="flex-1 min-w-0">
-            <div className="text-[10px] opacity-90">
-              {formatTime(shift.startTime)} – {formatTime(shift.endTime)}
-            </div>
-            <div className="text-[10px] font-bold opacity-80">{duration}{shift.role && ` • ${shift.role}`}</div>
-            {showEmployee && employee && (
-              <div className="flex items-center gap-1 mt-0.5">
-                <div className="w-3 h-3 rounded-full bg-white/30 flex items-center justify-center text-[7px] font-bold">
-                  {employee.name[0]}
-                </div>
-                <span className="text-[10px] opacity-90 truncate">{employee.name.split(" ")[0]}</span>
-              </div>
-            )}
-            {shift.notes && (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <div className="flex items-center gap-0.5 mt-0.5 opacity-80 cursor-default">
-                    <StickyNote className="w-2.5 h-2.5" />
-                    <span className="text-[9px] truncate max-w-[100px]">{shift.notes}</span>
-                  </div>
-                </TooltipTrigger>
-                <TooltipContent side="bottom" className="max-w-[200px] text-xs whitespace-pre-wrap">
-                  {shift.notes}
-                </TooltipContent>
-              </Tooltip>
-            )}
-          </div>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                className="invisible group-hover:visible p-0.5 rounded hover:bg-white/20 transition-colors"
-                data-testid={`button-shift-menu-${shift.id}`}
-              >
-                <MoreHorizontal className="w-3.5 h-3.5" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onClick={() => onEdit(shift)} data-testid={`button-edit-shift-${shift.id}`}>
-                <Pencil className="w-3.5 h-3.5 mr-2" /> Edit
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onClick={() => onDelete(shift.id)}
-                className="text-destructive"
-                data-testid={`button-delete-shift-${shift.id}`}
-              >
-                <Trash2 className="w-3.5 h-3.5 mr-2" /> Delete
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      </div>
-    </TooltipProvider>
-  );
-}
-
-function calcShiftDurationMinutes(startTime: string, endTime: string): number {
-  const [sh, sm] = startTime.split(":").map(Number);
-  const [eh, em] = endTime.split(":").map(Number);
-  let mins = (eh * 60 + em) - (sh * 60 + sm);
-  if (mins < 0) mins += 1440;
-  return mins;
-}
-
-function formatDurationFromMinutes(mins: number): string {
-  const h = Math.floor(mins / 60);
-  const m = mins % 60;
-  return m === 0 ? `${h}h` : `${h}h ${m}m`;
 }
 
 interface SchedulePdfDialogProps {

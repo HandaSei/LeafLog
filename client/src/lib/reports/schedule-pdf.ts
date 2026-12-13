@@ -1,20 +1,7 @@
 import { eachDayOfInterval, format } from "date-fns";
 import type { CustomRole, Employee, Shift } from "@shared/schema";
 import { formatTime } from "@/lib/constants";
-
-function calcShiftDurationMinutes(startTime: string, endTime: string): number {
-  const [sh, sm] = startTime.split(":").map(Number);
-  const [eh, em] = endTime.split(":").map(Number);
-  let mins = (eh * 60 + em) - (sh * 60 + sm);
-  if (mins < 0) mins += 1440;
-  return mins;
-}
-
-function formatDurationFromMinutes(mins: number): string {
-  const h = Math.floor(mins / 60);
-  const m = mins % 60;
-  return m === 0 ? `${h}h` : `${h}h ${m}m`;
-}
+import { formatScheduledHours, scheduledMinutes } from "@/lib/schedule-hours";
 
 export async function exportSchedulePDF(
   rangeStart: Date,
@@ -88,7 +75,7 @@ export async function exportSchedulePDF(
 
       dayShifts.forEach((shift, idx) => {
         const isFirst = idx === 0;
-        const durationMins = calcShiftDurationMinutes(shift.startTime, shift.endTime);
+        const durationMins = scheduledMinutes(shift);
         const roleName = shift.role || "-";
         const notes = shift.notes || "-";
         empTotalMinutes += durationMins;
@@ -107,7 +94,7 @@ export async function exportSchedulePDF(
         const borderStyle = { lineWidth: { top: isFirst ? 0.2 : 0.1, right: 0.1, bottom: 0.1, left: 0.1 }, lineColor: LINE };
 
         row.push({ content: `${formatTime(shift.startTime)} - ${formatTime(shift.endTime)}`, styles: { ...borderStyle, halign: "center" } });
-        row.push({ content: formatDurationFromMinutes(durationMins), styles: borderStyle });
+        row.push({ content: formatScheduledHours(durationMins), styles: borderStyle });
         row.push({ content: roleName, styles: borderStyle });
         row.push({ content: notes, styles: { ...borderStyle, cellWidth: 'auto' } });
 
