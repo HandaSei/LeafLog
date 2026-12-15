@@ -3,7 +3,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import {
   employees, shifts, accounts, accessCodes, timeEntries, customRoles, feedback, emailVerifications,
-  approvalRequests, notifications, timesheetBackups,
+  approvalRequests, notifications, timesheetBackups, kioskDevices,
   type Employee, type InsertEmployee,
   type Shift, type InsertShift,
   type Account, type InsertAccount,
@@ -12,6 +12,10 @@ import {
 } from "@shared/schema";
 import { getOpenSessionDateFromEntries } from "@shared/timekeeping";
 import { sameOrder, type ScheduleOrderChange } from "@shared/schedule-order";
+
+type KioskDeviceStatus = Pick<KioskDevice, "isLocked"> & Pick<Account,
+  "steepinThemeMode" | "steepinDayTheme" | "steepinNightTheme" | "steepinDayStartHour" | "steepinNightStartHour"
+>;
 
 const isProd = process.env.NODE_ENV === "production";
 let connectionString = isProd
@@ -306,7 +310,7 @@ export interface IStorage {
   getLockedKioskDeviceByDeviceId(deviceId: string): Promise<{ ownerAccountId: number } | null>;
   updateKioskDeviceLock(id: number, ownerAccountId: number, isLocked: boolean): Promise<KioskDevice | undefined>;
   deleteKioskDevice(id: number, ownerAccountId: number): Promise<void>;
-  getKioskDeviceStatus(ownerAccountId: number, deviceId: string): Promise<{ isLocked: boolean } | null>;
+  getKioskDeviceStatus(ownerAccountId: number, deviceId: string): Promise<KioskDeviceStatus | null>;
   renameKioskDevice(id: number, ownerAccountId: number, deviceName: string): Promise<KioskDevice | undefined>;
 }
 
@@ -1198,13 +1202,19 @@ export class DatabaseStorage implements IStorage {
     await pool.query("DELETE FROM kiosk_devices WHERE id = $1 AND owner_account_id = $2", [id, ownerAccountId]);
   }
 
-  async getKioskDeviceStatus(ownerAccountId: number, deviceId: string): Promise<{ isLocked: boolean } | null> {
-    const res = await pool.query<{ isLocked: boolean }>(
-      "SELECT is_locked as \"isLocked\" FROM kiosk_devices WHERE owner_account_id = $1 AND device_id = $2",
-      [ownerAccountId, deviceId]
-    );
-    if (res.rows.length === 0) return null;
-    return res.rows[0];
+  async getKioskDeviceStatus(ownerAccountId: number, deviceId: string): Promise<KioskDeviceStatus | null> {
+    const [status] = await db.select({
+      isLocked: kioskDevices.isLocked,
+      steepinThemeMode: accounts.steepinThemeMode,
+      steepinDayTheme: accounts.steepinDayTheme,
+      steepinNightTheme: accounts.steepinNightTheme,
+      steepinDayStartHour: accounts.steepinDayStartHour,
+      steepinNightStartHour: accounts.steepinNightStartHour,
+    }).from(kioskDevices)
+      .leftJoin(accounts, eq(accounts.id, kioskDevices.ownerAccountId))
+      .where(and(eq(kioskDevices.ownerAccountId, ownerAccountId), eq(kioskDevices.deviceId, deviceId)))
+      .limit(1);
+    return status ?? null;
   }
 
   async getLockedKioskDeviceByDeviceId(deviceId: string): Promise<{ ownerAccountId: number } | null> {

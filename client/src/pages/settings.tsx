@@ -223,7 +223,7 @@ export default function SettingsPage() {
   });
 
   const updateThemeMutation = useMutation({
-    mutationFn: async (data: SteepInTheme): Promise<SteepInTheme> => {
+    mutationFn: async (data: Partial<SteepInTheme>): Promise<SteepInTheme> => {
       const res = await apiRequest("PATCH", steepInThemeKey[0], data);
       return res.json();
     },
@@ -544,7 +544,10 @@ export default function SettingsPage() {
         <SettingsAestheticTab
           managerTheme={managerTheme}
           setManagerTheme={setManagerTheme}
-          theme={(updateThemeMutation.isPending && updateThemeMutation.variables) || savedTheme || readCachedSteepInTheme()}
+          theme={{
+            ...(savedTheme ?? readCachedSteepInTheme()),
+            ...(updateThemeMutation.isPending ? updateThemeMutation.variables : {}),
+          }}
           disabled={themeLoading || updateThemeMutation.isPending}
           updateTheme={updateThemeMutation.mutate}
         />

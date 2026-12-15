@@ -3,6 +3,7 @@ import { pgTable, text, integer, date, time, timestamp, boolean, numeric } from 
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 import type { SubscriptionStatus, SubscriptionTierId } from "./subscription";
+import { fixedSteepInThemes } from "./steepin-theme";
 
 export const accounts = pgTable("accounts", {
   id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
@@ -22,6 +23,8 @@ export const accounts = pgTable("accounts", {
   lateThresholdMinutes: integer("late_threshold_minutes").default(15),
   earlyClockOutThresholdMinutes: integer("early_clock_out_threshold_minutes").default(15),
   steepinThemeMode: text("steepin_theme_mode").default("light"),
+  steepinDayTheme: text("steepin_day_theme").default("light"),
+  steepinNightTheme: text("steepin_night_theme").default("dark"),
   steepinDayStartHour: integer("steepin_day_start_hour").default(7),
   steepinNightStartHour: integer("steepin_night_start_hour").default(19),
   globalSpecialDayEnabled: boolean("global_special_day_enabled").default(false),
@@ -179,6 +182,14 @@ export const insertShiftSchema = createInsertSchema(shifts, {
   endTime: z.string().min(1),
   employeeId: z.coerce.number().min(1),
 });
+
+export const steepInThemePatchSchema = z.object({
+  mode: z.enum([...fixedSteepInThemes, "auto"]).optional(),
+  dayTheme: z.enum(fixedSteepInThemes).optional(),
+  nightTheme: z.enum(fixedSteepInThemes).optional(),
+  dayStartHour: z.number().int().min(0).max(23).optional(),
+  nightStartHour: z.number().int().min(0).max(23).optional(),
+}).refine((patch) => Object.keys(patch).length > 0);
 
 export const insertAccountSchema = createInsertSchema(accounts, {
   username: z.string().min(3),

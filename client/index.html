@@ -122,20 +122,21 @@
                 var themeRaw = localStorage.getItem('leaflog_steepin_theme');
                 if (themeRaw) {
                   var theme = JSON.parse(themeRaw);
-                  if (theme.mode === 'classic-dark' || theme.mode === 'classic-light') {
-                    el.style.backgroundColor = theme.mode === 'classic-dark' ? '#131516' : '#F6F7F7';
+                  var mode = theme.mode;
+                  if (mode === 'auto') {
+                    var hour = new Date().getHours();
+                    var day = theme.dayStartHour ?? 7;
+                    var night = theme.nightStartHour ?? 19;
+                    var daytime = day < night ? hour >= day && hour < night : hour >= day || hour < night;
+                    mode = daytime ? theme.dayTheme || 'light' : theme.nightTheme || 'dark';
+                  }
+                  if (mode === 'classic-dark' || mode === 'classic-light') {
+                    el.style.backgroundColor = mode === 'classic-dark' ? '#131516' : '#F6F7F7';
                     el.querySelector('._ll_bg').style.display = 'none';
                     el.style.display = '';
                     return;
                   }
-                  if (theme.mode === 'dark') isDark = true;
-                  else if (theme.mode === 'auto') {
-                    var hour = new Date().getHours();
-                    var day = theme.dayStartHour ?? 7;
-                    var night = theme.nightStartHour ?? 19;
-                    if (day < night) isDark = !(hour >= day && hour < night);
-                    else isDark = !(hour >= day || hour < night);
-                  }
+                  isDark = mode === 'dark';
                 }
               } catch(e2) {}
               if (isDark) el.classList.add('_ll_dark');

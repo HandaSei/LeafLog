@@ -1,8 +1,8 @@
-import { isSteepInThemeMode } from "@shared/steepin-theme";
+import { isSteepInThemeMode, scheduledThemes, type SteepInTheme } from "@shared/steepin-theme";
 import type { Router } from "express";
 import bcrypt from "bcryptjs";
 import { format, parseISO, subDays } from "date-fns";
-import { adminGiftSubscriptionSchema, breakPolicySchema, clockRoundingSettingsSchema, notificationSettingsSchema, type Account } from "@shared/schema";
+import { adminGiftSubscriptionSchema, breakPolicySchema, clockRoundingSettingsSchema, notificationSettingsSchema, steepInThemePatchSchema, type Account } from "@shared/schema";
 import { computeEffectiveSubscription } from "@shared/subscription";
 import { requireAuth, requireRole } from "../auth";
 import { pool, storage } from "../storage";
@@ -25,6 +25,17 @@ import {
   sendRinseFeatureLimitError,
 } from "../services/subscription-limits";
 import { ensureTrialExpiredRawNotice } from "../services/subscription-notices";
+
+function kioskTheme(account: Pick<Account,
+  "steepinThemeMode" | "steepinDayTheme" | "steepinNightTheme" | "steepinDayStartHour" | "steepinNightStartHour"
+>): SteepInTheme {
+  return {
+    mode: isSteepInThemeMode(account.steepinThemeMode) ? account.steepinThemeMode : "light",
+    dayStartHour: account.steepinDayStartHour ?? 7,
+    nightStartHour: account.steepinNightStartHour ?? 19,
+    ...scheduledThemes({ dayTheme: account.steepinDayTheme, nightTheme: account.steepinNightTheme }),
+  };
+}
 
 function subscriptionSnapshotFromAccount(account: Pick<
   Account,
@@ -514,11 +525,7 @@ export function registerManagementRoutes(router: Router) {
       breakPolicy,
       notificationCount: finalNotificationCount,
     };
-    response.steepinThemeSettings = {
-      mode: account.steepinThemeMode || "light",
-      dayStartHour: account.steepinDayStartHour ?? 7,
-      nightStartHour: account.steepinNightStartHour ?? 19,
-    };
+    response.steepinThemeSettings = kioskTheme(account);
 
     if (dashboardData) {
       response.dashboard = dashboardData;
@@ -575,40 +582,26 @@ export function registerManagementRoutes(router: Router) {
   });
 
   router.get("/api/settings/steepin-theme", requireAuth, async (req, res) => {
-    const accountId = req.session.userId!;
-    const result = await pool.query(
-      `SELECT steepin_theme_mode, steepin_day_start_hour, steepin_night_start_hour
-       FROM accounts WHERE id = $1`,
-      [accountId],
-    );
-    const row = result.rows[0];
-    res.json({
-      mode: row?.steepin_theme_mode || "light",
-      dayStartHour: row?.steepin_day_start_hour ?? 7,
-      nightStartHour: row?.steepin_night_start_hour ?? 19,
-    });
+    const account = await storage.getAccount(req.session.userId!);
+    if (!account) return res.status(404).json({ message: "Account not found" });
+    res.json(kioskTheme(account));
   });
 
   router.patch("/api/settings/steepin-theme", requireRole("admin", "manager"), async (req, res) => {
-    const { mode, dayStartHour, nightStartHour } = req.body;
-    const accountId = req.session.userId!;
-    if (mode !== undefined && !isSteepInThemeMode(mode)) {
-      return res.status(400).json({ message: "Invalid theme mode" });
-    }
-    const updates: any = {};
-    if (mode) updates.steepinThemeMode = mode;
-    if (dayStartHour !== undefined) updates.steepinDayStartHour = Math.max(0, Math.min(23, Number(dayStartHour)));
-    if (nightStartHour !== undefined) updates.steepinNightStartHour = Math.max(0, Math.min(23, Number(nightStartHour)));
-    await pool.query(
-      `UPDATE accounts SET steepin_theme_mode = COALESCE($1, steepin_theme_mode), steepin_day_start_hour = COALESCE($2, steepin_day_start_hour), steepin_night_start_hour = COALESCE($3, steepin_night_start_hour) WHERE id = $4`,
-      [updates.steepinThemeMode || null, updates.steepinDayStartHour ?? null, updates.steepinNightStartHour ?? null, accountId]
-    );
-    const result = {
-      mode: updates.steepinThemeMode || mode,
-      dayStartHour: updates.steepinDayStartHour ?? dayStartHour,
-      nightStartHour: updates.steepinNightStartHour ?? nightStartHour,
-    };
-    res.json(result);
+    if (req.session.steepinMode) return res.status(403).json({ message: "Manager access required." });
+    const parsed = steepInThemePatchSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: "Invalid SteepIn theme or schedule" });
+    const { mode, dayTheme, nightTheme, dayStartHour, nightStartHour } = parsed.data;
+    // Drizzle skips undefined fields, including themes omitted by older clients.
+    const account = await storage.updateAccount(req.session.userId!, {
+      steepinThemeMode: mode,
+      steepinDayTheme: dayTheme,
+      steepinNightTheme: nightTheme,
+      steepinDayStartHour: dayStartHour,
+      steepinNightStartHour: nightStartHour,
+    });
+    if (!account) return res.status(404).json({ message: "Account not found" });
+    res.json(kioskTheme(account));
   });
 
   // === GLOBAL PAY CONFIG ===
@@ -679,7 +672,10 @@ export function registerManagementRoutes(router: Router) {
     }
     const ownerAccountId = req.session.userId!;
     const status = await storage.getKioskDeviceStatus(ownerAccountId, deviceId);
-    res.json({ isLocked: status?.isLocked ?? false });
+    res.json({
+      isLocked: status?.isLocked ?? false,
+      steepinThemeSettings: status ? kioskTheme(status) : undefined,
+    });
   });
 
   router.get("/api/devices", requireRole("admin", "manager"), async (req, res) => {

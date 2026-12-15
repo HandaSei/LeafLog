@@ -3,23 +3,37 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Label } from "@/components/ui/label";
 import { TabsContent } from "@/components/ui/tabs";
 import { Clock as ClockIcon, Moon, Palette, Sun, Square } from "lucide-react";
-import type { SteepInTheme } from "@shared/steepin-theme";
+import { isFixedSteepInTheme, scheduledThemes, type SteepInTheme } from "@shared/steepin-theme";
+
+const themes = [
+  { value: "light", label: "Spring", icon: Sun, desc: "Bright & fresh" },
+  { value: "dark", label: "Autumn", icon: Moon, desc: "Warm & earthy" },
+  { value: "classic-light", label: "Classic Light", icon: Square, desc: "White & soft grey" },
+  { value: "classic-dark", label: "Classic Dark", icon: Square, desc: "Charcoal & grey" },
+] as const;
+const themeOptions = [...themes, { value: "auto", label: "Auto", icon: ClockIcon, desc: "Day & night" }] as const;
+const periods = [
+  { id: "day", label: "Day", icon: Sun, themeKey: "dayTheme", hourKey: "dayStartHour", otherHour: "nightStartHour" },
+  { id: "night", label: "Night", icon: Moon, themeKey: "nightTheme", hourKey: "nightStartHour", otherHour: "dayStartHour" },
+] as const;
 
 interface SettingsAestheticTabProps {
   managerTheme: string;
   setManagerTheme: (theme: "light" | "dark") => void;
   theme: SteepInTheme;
   disabled: boolean;
-  updateTheme: (theme: SteepInTheme) => void;
+  updateTheme: (changes: Partial<SteepInTheme>) => void;
 }
 
 export function SettingsAestheticTab({
   managerTheme,
   setManagerTheme,
-  theme: { mode: themeMode, dayStartHour, nightStartHour },
+  theme,
   disabled,
   updateTheme,
 }: SettingsAestheticTabProps) {
+  const themeMode = theme.mode;
+  const scheduled = scheduledThemes(theme);
   return (
     <TabsContent value="aesthetic" className="space-y-6 mt-4">
       <Card>
@@ -73,18 +87,12 @@ export function SettingsAestheticTab({
         </CardHeader>
         <CardContent className="space-y-3">
           <div className="grid grid-cols-2 gap-2 lg:grid-cols-5">
-            {([
-              { value: "light", label: "Spring", icon: Sun, desc: "Bright & fresh" },
-              { value: "dark", label: "Autumn", icon: Moon, desc: "Warm & earthy" },
-              { value: "classic-light", label: "Classic Light", icon: Square, desc: "White & soft grey" },
-              { value: "classic-dark", label: "Classic Dark", icon: Square, desc: "Charcoal & grey" },
-              { value: "auto", label: "Auto", icon: ClockIcon, desc: "Spring / Autumn" },
-            ] as const).map((opt) => (
+            {themeOptions.map((opt) => (
               <button
                 key={opt.value}
                 aria-pressed={themeMode === opt.value}
                 disabled={disabled}
-                onClick={() => updateTheme({ mode: opt.value, dayStartHour, nightStartHour })}
+                onClick={() => updateTheme({ mode: opt.value })}
                 className={`flex flex-col items-center justify-center gap-1.5 p-2 rounded-lg border-2 transition-colors last:col-span-2 lg:last:col-span-1 ${
                   themeMode === opt.value
                     ? "border-violet-500 bg-violet-50 dark:bg-violet-950/30"
@@ -103,55 +111,54 @@ export function SettingsAestheticTab({
           </div>
 
           {themeMode === "auto" && (
-            <div className="rounded-lg border border-violet-200 dark:border-violet-800 bg-violet-50/50 dark:bg-violet-950/20 p-3 space-y-3">
-              <p className="text-xs text-violet-700 dark:text-violet-300 font-medium">Schedule hours (device local time)</p>
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <Label className="text-xs flex items-center gap-1.5">
-                    <Sun className="w-3 h-3 text-amber-500" /> Spring starts at
-                  </Label>
-                  <Select
-                    value={String(dayStartHour)}
-                    disabled={disabled}
-                    onValueChange={(v) => updateTheme({ mode: "auto", dayStartHour: Number(v), nightStartHour })}
-                  >
-                    <SelectTrigger className="h-8" data-testid="select-day-start">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {Array.from({ length: 12 }, (_, i) => i + 4).map((h) => (
-                        <SelectItem key={h} value={String(h)}>
-                          {String(h).padStart(2, "0")}:00
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+            <div className="space-y-3 border-t pt-3">
+              {periods.map(({ id, label, icon: Icon, themeKey, hourKey, otherHour }) => (
+                <div key={id} className="grid grid-cols-[minmax(0,1fr)_5.5rem] gap-2 sm:grid-cols-[minmax(0,1fr)_8rem]">
+                  <div className="space-y-1">
+                    <Label htmlFor={`steepin-${id}-theme`} className="flex items-center gap-1.5 text-xs">
+                      <Icon className="size-3.5 text-muted-foreground" /> {label} theme
+                    </Label>
+                    <Select
+                      value={scheduled[themeKey]}
+                      disabled={disabled}
+                      onValueChange={(value) => {
+                        if (isFixedSteepInTheme(value)) updateTheme({ [themeKey]: value });
+                      }}
+                    >
+                      <SelectTrigger id={`steepin-${id}-theme`} className="px-2" data-testid={`select-${id}-theme`}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {themes.map((opt) => (
+                          <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor={`steepin-${id}-start`} className="block text-xs">
+                      <span className="sr-only">{label} </span>Starts at
+                    </Label>
+                    <Select
+                      value={String(theme[hourKey])}
+                      disabled={disabled}
+                      onValueChange={(value) => updateTheme({ [hourKey]: Number(value) })}
+                    >
+                      <SelectTrigger id={`steepin-${id}-start`} className="px-2" data-testid={`select-${id}-start`}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {Array.from({ length: 24 }, (_, hour) => (
+                          <SelectItem key={hour} value={String(hour)} disabled={hour === theme[otherHour]}>
+                            {String(hour).padStart(2, "0")}:00
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
                 </div>
-                <div className="space-y-1">
-                  <Label className="text-xs flex items-center gap-1.5">
-                    <Moon className="w-3 h-3 text-indigo-500" /> Autumn starts at
-                  </Label>
-                  <Select
-                    value={String(nightStartHour)}
-                    disabled={disabled}
-                    onValueChange={(v) => updateTheme({ mode: "auto", dayStartHour, nightStartHour: Number(v) })}
-                  >
-                    <SelectTrigger className="h-8" data-testid="select-night-start">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {Array.from({ length: 12 }, (_, i) => i + 15).map((h) => (
-                        <SelectItem key={h} value={String(h)}>
-                          {String(h).padStart(2, "0")}:00
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-              <p className="text-[10px] text-muted-foreground">
-                Spring theme from {String(dayStartHour).padStart(2, "0")}:00 to {String(nightStartHour).padStart(2, "0")}:00, Autumn theme otherwise
-              </p>
+              ))}
+              <p className="text-xs text-muted-foreground">Times are local to each SteepIn device.</p>
             </div>
           )}
         </CardContent>

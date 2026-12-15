@@ -1,13 +1,28 @@
-const modes = ["light", "dark", "auto", "classic-light", "classic-dark"] as const;
-export type SteepInThemeMode = typeof modes[number];
+export const fixedSteepInThemes = ["light", "dark", "classic-light", "classic-dark"] as const;
+export type FixedSteepInTheme = typeof fixedSteepInThemes[number];
+export type SteepInThemeMode = FixedSteepInTheme | "auto";
 export interface SteepInTheme {
   mode: SteepInThemeMode;
   dayStartHour: number;
   nightStartHour: number;
+  dayTheme?: FixedSteepInTheme;
+  nightTheme?: FixedSteepInTheme;
+}
+
+export function isFixedSteepInTheme(value: unknown): value is FixedSteepInTheme {
+  return fixedSteepInThemes.some((theme) => theme === value);
 }
 
 export function isSteepInThemeMode(mode: unknown): mode is SteepInThemeMode {
-  return modes.some((value) => value === mode);
+  return mode === "auto" || isFixedSteepInTheme(mode);
+}
+
+// Older kiosks and accounts have only a mode and two local start hours.
+export function scheduledThemes(settings: { dayTheme?: unknown; nightTheme?: unknown }) {
+  return {
+    dayTheme: isFixedSteepInTheme(settings.dayTheme) ? settings.dayTheme : "light",
+    nightTheme: isFixedSteepInTheme(settings.nightTheme) ? settings.nightTheme : "dark",
+  } as const;
 }
 
 export function resolveSteepInTheme(settings: SteepInTheme, hour = new Date().getHours()) {
@@ -15,5 +30,6 @@ export function resolveSteepInTheme(settings: SteepInTheme, hour = new Date().ge
   if (!isSteepInThemeMode(mode)) return "light";
   if (mode !== "auto") return mode;
   const daytime = day < night ? hour >= day && hour < night : hour >= day || hour < night;
-  return daytime ? "light" : "dark";
+  const { dayTheme, nightTheme } = scheduledThemes(settings);
+  return daytime ? dayTheme : nightTheme;
 }

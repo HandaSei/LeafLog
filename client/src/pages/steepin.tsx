@@ -27,7 +27,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { PasscodeDialog } from "@/components/steepin/passcode-dialog";
-import { readCachedSteepInTheme, steepInThemeKey } from "@/lib/steepin-theme";
+import { cacheSteepInTheme, readCachedSteepInTheme, steepInThemeKey } from "@/lib/steepin-theme";
 import { steepInPalettes } from "@/lib/steepin-palette";
 import { resolveSteepInTheme, type SteepInTheme } from "@shared/steepin-theme";
 import {
@@ -550,21 +550,34 @@ export default function SteepInPage() {
         }
       });
 
-    async function checkLock() {
+    let latestCheck = 0;
+    async function checkDevice() {
+      const request = ++latestCheck;
       try {
         const res = await apiRequest("GET", `/api/devices/check?deviceId=${encodeURIComponent(deviceId)}`);
         if (res.ok) {
           const data = await res.json();
+          if (request !== latestCheck) return;
           setDeviceLocked(!!data.isLocked);
+          const next: SteepInTheme | undefined = data.steepinThemeSettings;
+          if (next) {
+            const current = queryClient.getQueryData<SteepInTheme>(steepInThemeKey);
+            if (!current || current.mode !== next.mode || current.dayTheme !== next.dayTheme ||
+              current.nightTheme !== next.nightTheme || current.dayStartHour !== next.dayStartHour ||
+              current.nightStartHour !== next.nightStartHour) {
+              cacheSteepInTheme(next);
+              queryClient.setQueryData(steepInThemeKey, next);
+            }
+          }
         }
       } catch (_) {}
     }
 
-    checkLock();
+    checkDevice();
 
     const startPolling = () => {
       if (lockPollRef.current) return;
-      lockPollRef.current = setInterval(checkLock, 30000);
+      lockPollRef.current = setInterval(checkDevice, 30000);
     };
     const stopPolling = () => {
       if (lockPollRef.current) {
@@ -580,7 +593,7 @@ export default function SteepInPage() {
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") {
         // Catch up immediately on wake, then resume polling.
-        checkLock();
+        checkDevice();
         startPolling();
       } else {
         stopPolling();
@@ -589,6 +602,7 @@ export default function SteepInPage() {
     document.addEventListener("visibilitychange", onVisibilityChange);
 
     return () => {
+      latestCheck++;
       document.removeEventListener("visibilitychange", onVisibilityChange);
       stopPolling();
     };
