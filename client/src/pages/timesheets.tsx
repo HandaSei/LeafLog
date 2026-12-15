@@ -51,7 +51,7 @@ import {
   type EmployeeWorkday,
 } from "@/lib/timesheets/session-engine";
 import { useToday } from "@/hooks/use-today";
-import { usePersistedState, dateSerializer } from "@/hooks/use-persisted-state";
+import { useHistoryState } from "wouter/use-browser-location";
 
 const WEEK_OPTIONS = { weekStartsOn: 1 as const };
 
@@ -72,22 +72,11 @@ export default function Timesheets() {
   const today = useToday();
   const todayKey = toDateKey(today);
   const previousTodayKeyRef = useRef(todayKey);
-  const [viewMode, setViewMode] = usePersistedState<"week" | "month">("leaflog_timesheets_view_mode", "week");
-  const [selectedWeek, setSelectedWeek] = usePersistedState<Date>(
-    "leaflog_timesheets_selected_week",
-    () => getWeekStart(today),
-    dateSerializer,
-  );
-  const [selectedDay, setSelectedDay] = usePersistedState<Date>(
-    "leaflog_timesheets_selected_day",
-    () => today,
-    dateSerializer,
-  );
-  const [selectedMonth, setSelectedMonth] = usePersistedState<Date>(
-    "leaflog_timesheets_selected_month",
-    () => startOfMonth(today),
-    dateSerializer,
-  );
+  const navigation = useHistoryState<{ openToday?: boolean } | null>();
+  const [viewMode, setViewMode] = useState<"week" | "month">("week");
+  const [selectedWeek, setSelectedWeek] = useState(() => getWeekStart(today));
+  const [selectedDay, setSelectedDay] = useState(today);
+  const [selectedMonth, setSelectedMonth] = useState(() => startOfMonth(today));
   const [selectedRole, setSelectedRole] = useState<string>("all");
   const [employeeSearch, setEmployeeSearch] = useState("");
   const [editingEntry, setEditingEntry] = useState<TimeEntry | null>(null);
@@ -106,6 +95,7 @@ export default function Timesheets() {
   const [viewingEmployeeId, setViewingEmployeeId] = useState<number | null>(null);
   const [viewingDate, setViewingDate] = useState<Date | null>(null);
   const [addingTimesheet, setAddingTimesheet] = useState(false);
+  const [newTimesheetDate, setNewTimesheetDate] = useState("");
   const [newTimesheetEmployeeId, setNewTimesheetEmployeeId] = useState<string>("");
   const [newTimesheetClockIn, setNewTimesheetClockIn] = useState<string>("");
   const [newTimesheetClockOut, setNewTimesheetClockOut] = useState<string>("");
@@ -294,7 +284,19 @@ export default function Timesheets() {
     };
   };
 
+  // A second tap on the active tab is a navigation too, but doesn't remount this page.
   useEffect(() => {
+    if (!navigation?.openToday) return;
+    const now = new Date();
+    setViewMode("week");
+    setSelectedWeek(getWeekStart(now));
+    setSelectedDay(now);
+    setSelectedMonth(startOfMonth(now));
+    setViewingDate(null);
+  }, [navigation]);
+
+  useEffect(() => {
+    if (addingTimesheet) return;
     const previousTodayKey = previousTodayKeyRef.current;
     if (previousTodayKey === todayKey) return;
 
@@ -313,7 +315,7 @@ export default function Timesheets() {
     }
     setExportEndDate((current) => current === previousTodayKey ? todayKey : current);
     previousTodayKeyRef.current = todayKey;
-  }, [selectedDay, selectedMonth, selectedWeek, today, todayKey]);
+  }, [addingTimesheet, selectedDay, selectedMonth, selectedWeek, today, todayKey]);
 
   const navigateWeek = (direction: number) => {
     const next = new Date(selectedWeek);
@@ -845,7 +847,8 @@ export default function Timesheets() {
 
   const handleAddTimesheet = async () => {
     if (!newTimesheetEmployeeId || !newTimesheetClockIn || !/^\d{2}:\d{2}$/.test(newTimesheetClockIn)) return;
-    const dateStr = format(selectedDay, "yyyy-MM-dd");
+    if (!newTimesheetDate) return;
+    const dateStr = newTimesheetDate;
     const empId = Number(newTimesheetEmployeeId);
     const emp = employees.find(e => e.id === empId);
     if (!emp) return;
@@ -1042,7 +1045,11 @@ export default function Timesheets() {
             variant="default"
             size="sm"
             className="font-bold shadow-sm gap-1.5 px-4 h-9 bg-primary hover:bg-primary/90"
-            onClick={() => setAddingTimesheet(true)}
+            onClick={() => {
+              const isCurrentMonth = isSameDay(selectedMonth, startOfMonth(today));
+              setNewTimesheetDate(viewMode === "week" ? toDateKey(selectedDay) : isCurrentMonth ? todayKey : "");
+              setAddingTimesheet(true);
+            }}
             data-testid="button-add-timesheet"
           >
             <Plus className="w-4 h-4" /> Add Timesheet
@@ -1168,6 +1175,7 @@ export default function Timesheets() {
               return (
                 <button
                   key={day.toISOString()}
+                  aria-pressed={dayIsSelected}
                   onClick={() => setSelectedDay(day)}
                   className={`flex flex-col items-center justify-center py-2 rounded-xl transition-all
                     ${dayIsSelected ? "bg-primary text-primary-foreground shadow-md scale-105" : dayIsToday ? "bg-primary/10" : "bg-muted/50 hover:bg-muted"}`}
@@ -2214,7 +2222,28 @@ export default function Timesheets() {
           ) : (
             <>
               <div className="space-y-4 py-4">
-                <div className="text-sm text-muted-foreground">{format(selectedDay, "EEEE, MMM d, yyyy")}</div>
+                {viewMode === "month" ? (
+                  <div className="space-y-2">
+                    <Label htmlFor="timesheet-date">Date</Label>
+                    <Select value={newTimesheetDate} onValueChange={setNewTimesheetDate}>
+                      <SelectTrigger id="timesheet-date">
+                        <SelectValue placeholder={`Choose a day in ${format(selectedMonth, "MMMM yyyy")}`} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {eachDayOfInterval({ start: selectedMonth, end: monthEnd }).map((day) => (
+                          <SelectItem key={toDateKey(day)} value={toDateKey(day)}>
+                            {format(day, "EEEE, MMM d, yyyy")}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 font-semibold">
+                    <Calendar className="h-4 w-4 text-primary" />
+                    {newTimesheetDate && format(parseISO(newTimesheetDate), "EEEE, MMM d, yyyy")}
+                  </div>
+                )}
                 <div className="space-y-2">
                   <Label>Employee for this timesheet</Label>
                   <Select
@@ -2293,7 +2322,7 @@ export default function Timesheets() {
               <div className="flex justify-end pt-4">
                 <Button 
                   onClick={handleAddTimesheet} 
-                  disabled={addEntryMutation.isPending || !newTimesheetEmployeeId || !/^\d{2}:\d{2}$/.test(newTimesheetClockIn)} 
+                  disabled={addEntryMutation.isPending || !newTimesheetDate || !newTimesheetEmployeeId || !/^\d{2}:\d{2}$/.test(newTimesheetClockIn)}
                   className="w-full sm:w-auto px-8"
                   data-testid="button-save-timesheet"
                 >

@@ -2,34 +2,23 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { TabsContent } from "@/components/ui/tabs";
-import { Clock as ClockIcon, Moon, Palette, Sun } from "lucide-react";
-
-type ThemeMutation = {
-  mutate: (data: { mode?: string; dayStartHour?: number; nightStartHour?: number }) => void;
-};
+import { Clock as ClockIcon, Moon, Palette, Sun, Square } from "lucide-react";
+import type { SteepInTheme } from "@shared/steepin-theme";
 
 interface SettingsAestheticTabProps {
   managerTheme: string;
   setManagerTheme: (theme: "light" | "dark") => void;
-  themeMode: string;
-  setThemeMode: (mode: string) => void;
-  updateThemeMutation: ThemeMutation;
-  dayStartHour: number;
-  setDayStartHour: (hour: number) => void;
-  nightStartHour: number;
-  setNightStartHour: (hour: number) => void;
+  theme: SteepInTheme;
+  disabled: boolean;
+  updateTheme: (theme: SteepInTheme) => void;
 }
 
 export function SettingsAestheticTab({
   managerTheme,
   setManagerTheme,
-  themeMode,
-  setThemeMode,
-  updateThemeMutation,
-  dayStartHour,
-  setDayStartHour,
-  nightStartHour,
-  setNightStartHour,
+  theme: { mode: themeMode, dayStartHour, nightStartHour },
+  disabled,
+  updateTheme,
 }: SettingsAestheticTabProps) {
   return (
     <TabsContent value="aesthetic" className="space-y-6 mt-4">
@@ -83,26 +72,30 @@ export function SettingsAestheticTab({
           </div>
         </CardHeader>
         <CardContent className="space-y-3">
-          <div className="grid grid-cols-3 gap-2">
-            {[
+          <div className="grid grid-cols-2 gap-2 lg:grid-cols-5">
+            {([
               { value: "light", label: "Spring", icon: Sun, desc: "Bright & fresh" },
               { value: "dark", label: "Autumn", icon: Moon, desc: "Warm & earthy" },
-              { value: "auto", label: "Auto", icon: ClockIcon, desc: "Time-based" },
-            ].map((opt) => (
+              { value: "classic-light", label: "Classic Light", icon: Square, desc: "White & soft grey" },
+              { value: "classic-dark", label: "Classic Dark", icon: Square, desc: "Charcoal & grey" },
+              { value: "auto", label: "Auto", icon: ClockIcon, desc: "Spring / Autumn" },
+            ] as const).map((opt) => (
               <button
                 key={opt.value}
-                onClick={() => {
-                  setThemeMode(opt.value);
-                  updateThemeMutation.mutate({ mode: opt.value, dayStartHour, nightStartHour });
-                }}
-                className={`flex flex-col items-center gap-1.5 p-3 rounded-lg border-2 transition-colors ${
+                aria-pressed={themeMode === opt.value}
+                disabled={disabled}
+                onClick={() => updateTheme({ mode: opt.value, dayStartHour, nightStartHour })}
+                className={`flex flex-col items-center justify-center gap-1.5 p-2 rounded-lg border-2 transition-colors last:col-span-2 lg:last:col-span-1 ${
                   themeMode === opt.value
                     ? "border-violet-500 bg-violet-50 dark:bg-violet-950/30"
                     : "border-muted hover:border-violet-300"
                 }`}
                 data-testid={`button-theme-${opt.value}`}
               >
-                <opt.icon className={`w-5 h-5 ${themeMode === opt.value ? "text-violet-600" : "text-muted-foreground"}`} />
+                <opt.icon
+                  className={`w-5 h-5 ${themeMode === opt.value ? "text-violet-600" : "text-muted-foreground"}`}
+                  fill={opt.value === "classic-dark" ? "#202324" : opt.value === "classic-light" ? "#ffffff" : "none"}
+                />
                 <span className={`text-sm font-medium ${themeMode === opt.value ? "text-violet-700 dark:text-violet-300" : ""}`}>{opt.label}</span>
                 <span className="text-[10px] text-muted-foreground">{opt.desc}</span>
               </button>
@@ -119,11 +112,8 @@ export function SettingsAestheticTab({
                   </Label>
                   <Select
                     value={String(dayStartHour)}
-                    onValueChange={(v) => {
-                      const h = Number(v);
-                      setDayStartHour(h);
-                      updateThemeMutation.mutate({ mode: "auto", dayStartHour: h, nightStartHour });
-                    }}
+                    disabled={disabled}
+                    onValueChange={(v) => updateTheme({ mode: "auto", dayStartHour: Number(v), nightStartHour })}
                   >
                     <SelectTrigger className="h-8" data-testid="select-day-start">
                       <SelectValue />
@@ -143,11 +133,8 @@ export function SettingsAestheticTab({
                   </Label>
                   <Select
                     value={String(nightStartHour)}
-                    onValueChange={(v) => {
-                      const h = Number(v);
-                      setNightStartHour(h);
-                      updateThemeMutation.mutate({ mode: "auto", dayStartHour, nightStartHour: h });
-                    }}
+                    disabled={disabled}
+                    onValueChange={(v) => updateTheme({ mode: "auto", dayStartHour, nightStartHour: Number(v) })}
                   >
                     <SelectTrigger className="h-8" data-testid="select-night-start">
                       <SelectValue />

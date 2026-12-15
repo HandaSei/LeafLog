@@ -32,7 +32,6 @@ import {
 import {
   Dialog,
   DialogContent,
-  DialogHeader,
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog";
@@ -464,7 +463,6 @@ export default function Schedule() {
       <SchedulePdfDialog
         open={pdfDialogOpen}
         onOpenChange={setPdfDialogOpen}
-        shifts={visibleShifts}
         employees={visibleEmployees}
         defaultStart={dateRange.start}
         defaultEnd={dateRange.end}
@@ -812,20 +810,18 @@ function WeekView({ days, weekMinutes, shiftsByDate, employeeMap, selectedDayInd
 interface SchedulePdfDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  shifts: Shift[];
   employees: Employee[];
   defaultStart: Date;
   defaultEnd: Date;
 }
 
-function SchedulePdfDialog({ open, onOpenChange, shifts, employees, defaultStart, defaultEnd }: SchedulePdfDialogProps) {
+function SchedulePdfDialog({ open, onOpenChange, employees, defaultStart, defaultEnd }: SchedulePdfDialogProps) {
   const [selectedEmployeeIds, setSelectedEmployeeIds] = useState<Set<number>>(new Set());
   const [periodMode, setPeriodMode] = useState<"week" | "custom">("week");
   const [customStart, setCustomStart] = useState(format(defaultStart, "yyyy-MM-dd"));
   const [customEnd, setCustomEnd] = useState(format(defaultEnd, "yyyy-MM-dd"));
   const [isExporting, setIsExporting] = useState(false);
   const { toast } = useToast();
-  const { data: customRoles = [] } = useQuery<CustomRole[]>({ queryKey: ["/api/roles"] });
 
   useEffect(() => {
     if (open) {
@@ -850,8 +846,9 @@ function SchedulePdfDialog({ open, onOpenChange, shifts, employees, defaultStart
     });
   };
 
+  const selected = activeEmployees.filter((employee) => selectedEmployeeIds.has(employee.id));
   const toggleAll = () => {
-    if (selectedEmployeeIds.size === activeEmployees.length) {
+    if (selected.length === activeEmployees.length) {
       setSelectedEmployeeIds(new Set());
     } else {
       setSelectedEmployeeIds(new Set(activeEmployees.map(e => e.id)));
@@ -859,8 +856,7 @@ function SchedulePdfDialog({ open, onOpenChange, shifts, employees, defaultStart
   };
 
   const handleExport = async () => {
-    const targetIds = Array.from(selectedEmployeeIds);
-    if (targetIds.length === 0) {
+    if (selected.length === 0) {
       toast({ title: "No employees selected", description: "Select at least one employee to export.", variant: "destructive" });
       return;
     }
@@ -870,9 +866,8 @@ function SchedulePdfDialog({ open, onOpenChange, shifts, employees, defaultStart
       const rangeStart = periodMode === "week" ? defaultStart : parseISO(customStart);
       const rangeEnd = periodMode === "week" ? defaultEnd : parseISO(customEnd);
 
-      if (rangeEnd < rangeStart) {
-        toast({ title: "Invalid date range", description: "End date must be after start date.", variant: "destructive" });
-        setIsExporting(false);
+      if (!(rangeStart <= rangeEnd)) {
+        toast({ title: "Invalid date range", description: "Choose both dates, with the end on or after the start.", variant: "destructive" });
         return;
       }
 
@@ -881,7 +876,7 @@ function SchedulePdfDialog({ open, onOpenChange, shifts, employees, defaultStart
       const res = await apiRequest("GET", `/api/shifts?from=${rangeFrom}&to=${rangeTo}`);
       const shiftsForExport = await res.json();
 
-      await exportSchedulePDF(rangeStart, rangeEnd, shiftsForExport, employees, targetIds, customRoles);
+      await exportSchedulePDF(rangeStart, rangeEnd, shiftsForExport, selected);
       onOpenChange(false);
       toast({ title: "PDF downloaded", description: "Schedule PDF has been saved." });
     } catch (err: any) {
@@ -893,15 +888,11 @@ function SchedulePdfDialog({ open, onOpenChange, shifts, employees, defaultStart
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md max-h-[85vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            Download Schedule PDF
-            <Badge variant="secondary" className="text-[10px] px-1.5 py-0 font-medium tracking-wide">Experimental</Badge>
-          </DialogTitle>
-        </DialogHeader>
-
-        <div className="flex flex-col gap-4">
+      <DialogContent
+        className="max-w-md"
+        fixedHeader={<DialogTitle>Download Schedule PDF</DialogTitle>}
+      >
+        <div className="flex min-h-0 flex-col gap-4 overflow-y-auto p-4">
           <div className="flex flex-col gap-2">
             <Label className="text-sm font-semibold">Period</Label>
             <div className="flex gap-2">
@@ -911,7 +902,7 @@ function SchedulePdfDialog({ open, onOpenChange, shifts, employees, defaultStart
                 onClick={() => setPeriodMode("week")}
                 data-testid="button-period-week"
               >
-                Current Week
+                Selected Week
               </Button>
               <Button
                 variant={periodMode === "custom" ? "default" : "outline"}
@@ -928,9 +919,10 @@ function SchedulePdfDialog({ open, onOpenChange, shifts, employees, defaultStart
               </p>
             )}
             {periodMode === "custom" && (
-              <div className="flex gap-2 items-center">
+              <div className="grid gap-2 items-center sm:grid-cols-[1fr_auto_1fr]">
                 <Input
                   type="date"
+                  aria-label="Start date"
                   value={customStart}
                   onChange={(e) => setCustomStart(e.target.value)}
                   data-testid="input-pdf-start-date"
@@ -938,6 +930,7 @@ function SchedulePdfDialog({ open, onOpenChange, shifts, employees, defaultStart
                 <span className="text-muted-foreground text-sm">to</span>
                 <Input
                   type="date"
+                  aria-label="End date"
                   value={customEnd}
                   onChange={(e) => setCustomEnd(e.target.value)}
                   data-testid="input-pdf-end-date"
@@ -954,7 +947,7 @@ function SchedulePdfDialog({ open, onOpenChange, shifts, employees, defaultStart
                 className="text-xs text-primary font-medium"
                 data-testid="button-toggle-all-employees"
               >
-                {selectedEmployeeIds.size === activeEmployees.length ? "Deselect All" : "Select All"}
+                {selected.length === activeEmployees.length ? "Deselect All" : "Select All"}
               </button>
             </div>
             <div className="flex flex-col gap-1 max-h-[200px] overflow-y-auto border rounded-md p-2">
@@ -971,7 +964,7 @@ function SchedulePdfDialog({ open, onOpenChange, shifts, employees, defaultStart
                   <EmployeeAvatar name={emp.name} color={emp.color} size="sm" />
                   <span className="text-sm truncate">{emp.name}</span>
                   {emp.role && emp.role !== "No Role" && (
-                    <span className="text-xs text-muted-foreground ml-auto shrink-0">{emp.role}</span>
+                    <span className="text-xs text-muted-foreground ml-auto max-w-[42%] truncate">{emp.role}</span>
                   )}
                 </label>
               ))}
@@ -980,18 +973,18 @@ function SchedulePdfDialog({ open, onOpenChange, shifts, employees, defaultStart
               )}
             </div>
             <p className="text-xs text-muted-foreground">
-              {selectedEmployeeIds.size} of {activeEmployees.length} selected
+              {selected.length} of {activeEmployees.length} selected
             </p>
           </div>
         </div>
 
-        <DialogFooter>
+        <DialogFooter className="shrink-0 flex-row justify-end gap-2 border-t p-3">
           <Button variant="outline" onClick={() => onOpenChange(false)} data-testid="button-cancel-pdf">
             Cancel
           </Button>
           <Button
             onClick={handleExport}
-            disabled={isExporting || selectedEmployeeIds.size === 0}
+            disabled={isExporting || selected.length === 0 || (periodMode === "custom" && (!customStart || !customEnd))}
             data-testid="button-download-pdf"
           >
             <FileDown className="w-4 h-4 mr-2" />

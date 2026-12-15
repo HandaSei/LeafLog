@@ -18,182 +18,24 @@ import {
   cacheEntries,
   getCachedEntries,
 } from "@/lib/offline-queue";
-import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   Dialog,
   DialogContent,
-  DialogHeader,
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog";
-import { Textarea } from "@/components/ui/textarea";
+import { PasscodeDialog } from "@/components/steepin/passcode-dialog";
+import { readCachedSteepInTheme, steepInThemeKey } from "@/lib/steepin-theme";
+import { steepInPalettes } from "@/lib/steepin-palette";
+import { resolveSteepInTheme, type SteepInTheme } from "@shared/steepin-theme";
 import {
-  Clock, LogIn, LogOut, Coffee, ArrowLeft, Search, Timer, CheckCircle2, Info, StickyNote, WifiOff, CloudUpload, RefreshCw, Delete,
+  LogIn, LogOut, Coffee, ArrowLeft, Search, Timer, WifiOff, CloudUpload, RefreshCw, ChevronRight, Leaf,
 } from "lucide-react";
 
 const STEEPIN_CACHE_KEY = "leaflog_steepin_employees";
-const THEME_CACHE_KEY = "leaflog_steepin_theme";
 const STEEPIN_AUTH_CACHE_KEY = "leaflog_steepin_auth";
-
-interface SteepinTheme {
-  mode: "light" | "dark" | "auto";
-  dayStartHour: number;
-  nightStartHour: number;
-}
-
-function getCachedTheme(): SteepinTheme {
-  try {
-    const raw = localStorage.getItem(THEME_CACHE_KEY);
-    if (raw) return JSON.parse(raw);
-  } catch {}
-  return { mode: "light", dayStartHour: 7, nightStartHour: 19 };
-}
-
-function resolveTheme(settings: SteepinTheme): "light" | "dark" {
-  if (settings.mode === "light") return "light";
-  if (settings.mode === "dark") return "dark";
-  const hour = new Date().getHours();
-  const { dayStartHour, nightStartHour } = settings;
-  if (dayStartHour < nightStartHour) {
-    return hour >= dayStartHour && hour < nightStartHour ? "light" : "dark";
-  }
-  return hour >= dayStartHour || hour < nightStartHour ? "light" : "dark";
-}
-
-const THEME_COLORS = {
-  light: {
-    bg: "#F0EDE6",
-    bgImage: "/steepin-bg-watercolor.webp",
-    cardBgImage: "/employee-card-bg.webp",
-    initials: "#3D5038",
-    name: "#111111",
-    role: "#3D5038",
-    headerText: "#3D5038",
-    timeText: "#3D5038",
-    searchBg: "bg-white/60",
-    searchBorder: "border-[#C5C5C5]",
-    searchPlaceholder: "placeholder:text-[#7A7A7A]",
-    searchFocusBg: "focus:bg-white/80",
-    buttonBg: "bg-white/60",
-    buttonBorder: "border-[#4A5D45]/30",
-    buttonText: "text-[#3D5038]",
-    buttonHoverBg: "hover:bg-[#4A5D45]/10",
-    buttonHoverText: "hover:text-[#2E3F2B]",
-    exitBg: "bg-[#8B2635]/5",
-    exitBorder: "border-[#8B2635]/25",
-    exitText: "text-[#8B2635]",
-    exitHoverBg: "hover:bg-[#8B2635]/10",
-    exitHoverText: "hover:text-[#7A1F2D]",
-    shiftBg: "bg-white/70",
-    shiftBorder: "border-[#8B9E8B]/25",
-    shiftLabel: "#3D5038",
-    entryName: "#1A1A1A",
-    entryTime: "#5A5A5A",
-    managerBg: "bg-white/70",
-    managerBorder: "border-[#8B6BAD]/20",
-    managerLabel: "#5A3D7A",
-    dialogBg: "bg-[#F5F5F0]",
-    dialogTitle: "#1A1A1A",
-    dialogDesc: "#8C8C8C",
-    pinDot: "bg-[#4A5D45]",
-    pinPlaceholder: "#6B6B6B",
-    pinBtnBg: "bg-white",
-    pinBtnBorder: "border-[#C5C5C5]",
-    pinBtnText: "#1A1A1A",
-    pinBtnHover: "[@media(hover:hover)]:hover:bg-[#F5F5F0]",
-    pinBackText: "#6B6B6B",
-    actionBtnBg: "bg-white/80",
-    actionBtnBorder: "border-[#8B9E8B]/40",
-    actionBtnText: "text-[#3D5038]",
-    actionBtnHoverBg: "hover:bg-white/90",
-    actionBtnHoverBorder: "hover:border-[#4A5D45]/50",
-    confirmBtnBg: "bg-[#4A5D45]",
-    confirmBtnHover: "hover:bg-[#3A4D35]",
-    noteInputBg: "bg-white/50",
-    noteInputBorder: "border-[#D9D9D9]",
-    noteLabelColor: "#4A5D45",
-    skeletonBg: "bg-white/40",
-    skeletonCardBg: "bg-white/30",
-    offlineAmberBg: "bg-amber-100",
-    offlineAmberText: "text-amber-800",
-    offlineAmberBorder: "border-amber-300",
-    offlineSyncBg: "bg-blue-50",
-    offlineSyncText: "text-blue-700",
-    offlineSyncBorder: "border-blue-200",
-    leafNameDisplay: "#1A1A1A",
-    leafRoleDisplay: "#5A6B55",
-    cardShadow: "shadow-[0_2px_12px_rgba(0,0,0,0.08)]",
-    cardHoverShadow: "hover:shadow-[0_8px_28px_rgba(0,0,0,0.14)]",
-    cardBorderColor: "border-black/8",
-  },
-  dark: {
-    bg: "#1F1A17",
-    bgImage: "/steepin-bg-watercolor-dark.webp",
-    cardBgImage: "/employee-card-bg-dark.webp",
-    initials: "#D4A574",
-    name: "#E8E4E0",
-    role: "#B8956E",
-    headerText: "#D4A574",
-    timeText: "#B8956E",
-    searchBg: "bg-[#2A2220]/80",
-    searchBorder: "border-[#5A4035]",
-    searchPlaceholder: "placeholder:text-[#7B6B5B]",
-    searchFocusBg: "focus:bg-[#2A2220]",
-    buttonBg: "bg-[#2A2220]/60",
-    buttonBorder: "border-[#6B4A35]/40",
-    buttonText: "text-[#D4A574]",
-    buttonHoverBg: "hover:bg-[#3A2E28]/60",
-    buttonHoverText: "hover:text-[#E0B888]",
-    exitBg: "bg-[#3D1A1A]/40",
-    exitBorder: "border-[#8B2635]/30",
-    exitText: "text-[#E88090]",
-    exitHoverBg: "hover:bg-[#4D2A2A]/50",
-    exitHoverText: "hover:text-[#F0A0B0]",
-    shiftBg: "bg-[#2A2220]/70",
-    shiftBorder: "border-[#6B4A35]/30",
-    shiftLabel: "#B8956E",
-    entryName: "#E0E0E0",
-    entryTime: "#8B7B6B",
-    managerBg: "bg-[#2A2840]/60",
-    managerBorder: "border-[#6B5BAD]/25",
-    managerLabel: "#B8A8D8",
-    dialogBg: "bg-[#252018]",
-    dialogTitle: "#E8E4E0",
-    dialogDesc: "#7B6B5B",
-    pinDot: "bg-[#B8956E]",
-    pinPlaceholder: "#7B6B5B",
-    pinBtnBg: "bg-[#2A2220]",
-    pinBtnBorder: "border-[#5A4035]",
-    pinBtnText: "#D8D0C8",
-    pinBtnHover: "[@media(hover:hover)]:hover:bg-[#3A2E28]",
-    pinBackText: "#7B6B5B",
-    actionBtnBg: "bg-[#2A2220]/80",
-    actionBtnBorder: "border-[#6B4A35]/40",
-    actionBtnText: "text-[#D4A574]",
-    actionBtnHoverBg: "hover:bg-[#3A2E28]/80",
-    actionBtnHoverBorder: "hover:border-[#8B6045]/60",
-    confirmBtnBg: "bg-[#6B4A35]",
-    confirmBtnHover: "hover:bg-[#7B5A45]",
-    noteInputBg: "bg-[#2A2220]/60",
-    noteInputBorder: "border-[#5A4035]",
-    noteLabelColor: "#B8956E",
-    skeletonBg: "bg-[#2A2220]/60",
-    skeletonCardBg: "bg-[#2A2220]/40",
-    offlineAmberBg: "bg-amber-900/40",
-    offlineAmberText: "text-amber-300",
-    offlineAmberBorder: "border-amber-700",
-    offlineSyncBg: "bg-blue-900/30",
-    offlineSyncText: "text-blue-300",
-    offlineSyncBorder: "border-blue-700",
-    leafNameDisplay: "#E8E4E0",
-    leafRoleDisplay: "#D4A574",
-    cardShadow: "shadow-[0_2px_12px_rgba(0,0,0,0.3)]",
-    cardHoverShadow: "hover:shadow-[0_8px_28px_rgba(0,0,0,0.5)]",
-    cardBorderColor: "border-white/8",
-  },
-} as const;
 
 // Pre-seed query cache from localStorage synchronously at module load.
 // Return visits show employees with zero wait — no skeleton needed.
@@ -210,7 +52,7 @@ try {
 
 // Performance Optimization: Memoized Background
 const BackgroundVector = memo(({ isDark }: { isDark: boolean }) => {
-  const t = isDark ? THEME_COLORS.dark : THEME_COLORS.light;
+  const t = isDark ? steepInPalettes.dark : steepInPalettes.light;
   return (
     <div className="absolute inset-0 pointer-events-none z-0 overflow-hidden">
       <img
@@ -297,72 +139,6 @@ const EmployeeCard = memo(({ emp, onClick, isDark, isMobile = false }: { emp: Em
   );
 });
 EmployeeCard.displayName = "EmployeeCard";
-
-const PinPad = memo(({ value, onChange, maxLength = 6, isDark = false }: { value: string; onChange: (v: string) => void; maxLength?: number; isDark?: boolean }) => {
-  const t = isDark ? THEME_COLORS.dark : THEME_COLORS.light;
-  const press = (d: string) => { 
-    if (value.length < maxLength) {
-      onChange(value + d);
-      if (typeof window !== "undefined" && window.navigator && window.navigator.vibrate) {
-        window.navigator.vibrate(10);
-      }
-    }
-  };
-  const back = () => {
-    onChange(value.slice(0, -1));
-    if (typeof window !== "undefined" && window.navigator && window.navigator.vibrate) {
-      window.navigator.vibrate(5);
-    }
-  };
-  return (
-    <div className="flex flex-col items-center gap-3 py-2 select-none">
-      <div className="flex gap-4 h-4 items-center">
-        {Array.from({ length: value.length }, (_, i) => (
-          <div
-            key={i}
-            className={`w-3.5 h-3.5 rounded-full ${t.pinDot} animate-in zoom-in duration-200`}
-          />
-        ))}
-        {value.length === 0 && (
-          <span className="text-sm font-light italic animate-pulse tracking-widest uppercase" style={{ color: t.pinPlaceholder }}>Enter Passcode</span>
-        )}
-      </div>
-      <div className="grid grid-cols-3 gap-2">
-        {["1","2","3","4","5","6","7","8","9"].map((d) => (
-          <button
-            key={d}
-            type="button"
-            onClick={() => press(d)}
-            className={`w-16 h-12 sm:w-20 sm:h-16 rounded-2xl border ${t.pinBtnBorder} ${t.pinBtnBg} text-2xl font-light ${t.pinBtnHover} active:scale-90 transition-[transform,background-color] duration-75 shadow-sm flex items-center justify-center`}
-            style={{ color: t.pinBtnText }}
-          >
-            {d}
-          </button>
-        ))}
-        <div />
-        <button
-          key="0"
-          type="button"
-          onClick={() => press("0")}
-          className={`w-16 h-12 sm:w-20 sm:h-16 rounded-2xl border ${t.pinBtnBorder} ${t.pinBtnBg} text-2xl font-light ${t.pinBtnHover} active:scale-90 transition-[transform,background-color] duration-75 shadow-sm flex items-center justify-center`}
-          style={{ color: t.pinBtnText }}
-        >
-          0
-        </button>
-        <button
-          key="back"
-          type="button"
-          onClick={back}
-          className={`w-16 h-12 sm:w-20 sm:h-16 rounded-2xl border ${t.pinBtnBorder} ${t.pinBtnBg} ${t.pinBtnHover} active:scale-90 transition-[transform,background-color] duration-75 shadow-sm flex items-center justify-center`}
-          style={{ color: t.pinBackText }}
-        >
-          <Delete className="w-8 h-8" />
-        </button>
-      </div>
-    </div>
-  );
-});
-PinPad.displayName = "PinPad";
 
 interface BreakPolicy {
   paidBreakMinutes: number | null;
@@ -452,21 +228,18 @@ export default function SteepInPage() {
     };
   }, [updateLiveTime]);
 
-  const [themeSettings] = useState<SteepinTheme>(getCachedTheme);
-  const [isDark, setIsDark] = useState(() => resolveTheme(getCachedTheme()) === "dark");
-
-  useEffect(() => {
-    if (themeSettings.mode !== "auto") {
-      setIsDark(resolveTheme(themeSettings) === "dark");
-      return;
-    }
-    const check = () => setIsDark(resolveTheme(themeSettings) === "dark");
-    check();
-    const interval = setInterval(check, 60000);
-    return () => clearInterval(interval);
-  }, [themeSettings]);
-
-  const t = isDark ? THEME_COLORS.dark : THEME_COLORS.light;
+  // Bootstrap refreshes this cache after a fast, cached login. The live clock
+  // already re-renders once a minute, including at automatic theme boundaries.
+  const { data: themeSettings } = useQuery<SteepInTheme>({
+    queryKey: steepInThemeKey,
+    enabled: false,
+    placeholderData: readCachedSteepInTheme,
+  });
+  const mode = resolveSteepInTheme(themeSettings ?? readCachedSteepInTheme());
+  const isDark = mode === "dark" || mode === "classic-dark";
+  const classic = mode === "classic-dark" || mode === "classic-light";
+  const font = classic ? "font-sans" : "font-serif";
+  const t = steepInPalettes[mode];
 
   const user = authState?.user;
   const isActive = isSteepIn || (!!authState?.authenticated && !!authState?.steepinMode);
@@ -1099,8 +872,8 @@ export default function SteepInPage() {
   }, []);
 
   const PageSkeleton = (
-    <div className="h-[100dvh] flex items-center justify-center font-serif relative overflow-hidden" style={{ backgroundColor: t.bg }}>
-      <BackgroundVector isDark={isDark} />
+    <div className={`h-[100dvh] flex items-center justify-center ${font} relative overflow-hidden`} style={{ backgroundColor: t.bg }}>
+      {!classic && <BackgroundVector isDark={isDark} />}
     </div>
   );
 
@@ -1112,13 +885,15 @@ export default function SteepInPage() {
 
   const handleAction = (type: ActionType) => {
     if (!selectedEmployee) return;
+    setNoteText("");
+    setPasscode("");
     setPendingAction(type);
     setPasscodeDialogOpen(true);
   };
 
   const submitPasscode = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedEmployee || !pendingAction || passcode.length < 4 || passcode.length > 6) return;
+    if (actionMutation.isPending || !selectedEmployee || !pendingAction || passcode.length < 4 || passcode.length > 6) return;
     actionMutation.mutate({ employeeId: selectedEmployee.id, type: pendingAction, passcode, notes: noteText.trim() || undefined });
   };
 
@@ -1138,19 +913,19 @@ export default function SteepInPage() {
 
   if (selectedEmployee) {
     return (
-      <div className="h-[100dvh] flex flex-col font-serif relative overflow-hidden" style={{ backgroundColor: t.bg }}>
-        <BackgroundVector isDark={isDark} />
+      <div className={`h-[100dvh] flex flex-col ${font} relative overflow-hidden`} style={{ backgroundColor: t.bg }}>
+        {!classic && <BackgroundVector isDark={isDark} />}
 
-        <header className="flex items-center justify-between gap-3 pt-3 pb-2 px-6 relative z-10 shrink-0">
-          <div className="flex items-center gap-3">
+        <header className="flex items-center justify-between gap-1 pt-3 pb-2 px-3 sm:px-6 relative z-10 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-3">
             <Button
               variant="ghost"
               size="sm"
               onClick={() => setSelectedEmployee(null)}
-              className={`${t.buttonText} ${t.buttonHoverBg} ${t.buttonHoverText} text-lg font-medium border ${t.buttonBorder} ${t.buttonBg} px-6 rounded-xl transition-[background-color,color] duration-150 shadow-sm`}
+              className={`${t.buttonText} ${t.buttonHoverBg} ${t.buttonHoverText} text-base font-medium border ${t.buttonBorder} ${t.buttonBg} px-3 sm:px-6 rounded-lg transition-[background-color,color] duration-150 shadow-sm`}
               data-testid="button-steepin-back"
             >
-              <ArrowLeft className="w-5 h-5 mr-2" /> Back
+              <ArrowLeft className="w-4 h-4" /> Back
             </Button>
             {!isOnline && (
               <div
@@ -1162,14 +937,14 @@ export default function SteepInPage() {
               </div>
             )}
           </div>
-          <div className="flex items-center gap-3">
-            <div className="text-xl font-light tracking-widest uppercase" style={{ color: t.timeText }} data-testid="text-steepin-time">
+          <div className="flex items-center gap-1.5 sm:gap-3">
+            <div className="text-lg font-medium tabular-nums" style={{ color: t.timeText }} data-testid="text-steepin-time">
               {liveTime}
             </div>
             {/* Live sync indicator */}
             {isOnline && isSyncConnected && (
               <div 
-                className="flex items-center gap-1.5 px-2 py-1 rounded-full text-xs font-medium bg-green-100 text-green-700 border border-green-300"
+                className={`flex items-center gap-1.5 px-2 py-1 rounded-full text-xs font-medium border ${classic ? `${t.buttonText} ${t.buttonBorder}` : "bg-green-100 text-green-700 border-green-300"}`}
                 title="Cross-device sync active"
               >
                 <span className="w-1.5 h-1.5 rounded-full bg-green-500" />
@@ -1190,14 +965,14 @@ export default function SteepInPage() {
               </Button>
             )}
           </div>
-          <div className="w-[80px]" />
+          <div className="hidden sm:block sm:w-20" />
         </header>
 
         <div className="flex-1 overflow-y-auto px-4 pb-8 pt-3 relative z-10" style={{ WebkitOverflowScrolling: "touch", overscrollBehaviorY: "contain", touchAction: "pan-y" } as React.CSSProperties}>
           <div className="w-full max-w-lg mx-auto" style={{ display: 'flex', flexDirection: 'column', gap: 'clamp(1rem, 4vh, 2rem)' }}>
             <div className="text-center">
-              <h2 style={{ fontSize: 'clamp(1.3rem, 6vh, 2rem)', fontWeight: 500, color: t.leafNameDisplay, margin: 0 }} data-testid="text-steepin-employee-name">{selectedEmployee.name}</h2>
-              <p style={{ fontSize: 'clamp(0.9rem, 3.5vh, 1.15rem)', fontStyle: 'italic', marginTop: '0.25em', color: t.leafRoleDisplay }}>{selectedEmployee.role ? selectedEmployee.role : "Loose leaf"}</p>
+              <h2 className="break-words" style={{ fontSize: 'clamp(1.3rem, 6vh, 2rem)', fontWeight: 500, color: t.leafNameDisplay, margin: 0 }} data-testid="text-steepin-employee-name">{selectedEmployee.name}</h2>
+              <p className="break-words" style={{ fontSize: 'clamp(0.9rem, 3.5vh, 1.15rem)', fontStyle: classic ? 'normal' : 'italic', marginTop: '0.25em', color: t.leafRoleDisplay }}>{selectedEmployee.role ? selectedEmployee.role : "Loose leaf"}</p>
             </div>
 
             {(entriesLoading && entries.length === 0) ? (
@@ -1229,7 +1004,7 @@ export default function SteepInPage() {
                   <Button
                     size="lg"
                     className="flex flex-col gap-2 text-base font-medium rounded-2xl transition-[transform] duration-150 hover:scale-[1.02] active:scale-[0.98] shadow-sm"
-                    style={{ backgroundColor: "#10B981", color: "white", height: 'clamp(3.5rem, 18vh, 6rem)' }}
+                    style={{ backgroundColor: classic ? "#41694F" : "#10B981", color: "white", height: 'clamp(3.5rem, 18vh, 6rem)' }}
                     disabled={isVerifyingStatus || (isOnline ? (currentStatus === "clock-in" || currentStatus === "break-start" || currentStatus === "break-end" || actionMutation.isPending) : actionMutation.isPending)}
                     onClick={() => handleAction("clock-in")}
                     data-testid="button-clock-in"
@@ -1240,7 +1015,7 @@ export default function SteepInPage() {
                   <Button
                     size="lg"
                     className="flex flex-col gap-2 text-base font-medium rounded-2xl transition-[transform] duration-150 hover:scale-[1.02] active:scale-[0.98] shadow-sm"
-                    style={{ backgroundColor: "#EF4444", color: "white", height: 'clamp(3.5rem, 18vh, 6rem)' }}
+                    style={{ backgroundColor: classic ? (isDark ? "#E3E7E6" : "#313739") : "#EF4444", color: classic && isDark ? "#171A1B" : "white", height: 'clamp(3.5rem, 18vh, 6rem)' }}
                     disabled={isVerifyingStatus || (isOnline ? ((currentStatus !== "clock-in" && currentStatus !== "break-end" && currentStatus !== "break-start") || actionMutation.isPending) : actionMutation.isPending)}
                     onClick={() => handleAction("clock-out")}
                     data-testid="button-clock-out"
@@ -1291,7 +1066,7 @@ export default function SteepInPage() {
                     return (
                       <div key={entry.id} className="flex items-center justify-between text-sm" data-testid={`time-entry-${entry.id}`}>
                         <div className="flex items-center gap-3">
-                          <div className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: info.color }} />
+                          <div className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: classic ? t.entryTime : info.color }} />
                           <span className="font-medium" style={{ color: t.entryName }}>{info.label}</span>
                         </div>
                         <span className="font-mono" style={{ color: t.entryTime }}>
@@ -1320,7 +1095,7 @@ export default function SteepInPage() {
                     return (
                       <div key={entry.id} className="flex items-center justify-between text-sm" data-testid={`manager-edit-${entry.id}`}>
                         <div className="flex items-center gap-3">
-                          <div className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: info.color }} />
+                          <div className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: classic ? t.entryTime : info.color }} />
                           <span className="font-medium" style={{ color: t.entryName }}>{info.label}</span>
                         </div>
                         <span className="font-mono" style={{ color: t.entryTime }}>
@@ -1335,71 +1110,31 @@ export default function SteepInPage() {
           </div>
         </div>
 
-        <Dialog open={passcodeDialogOpen} onOpenChange={(open) => {
-          if (!actionMutation.isPending) {
-            setPasscodeDialogOpen(open);
-            if (!open) setPasscode("");
-          }
-        }}>
-          <DialogContent className={`sm:max-w-md font-serif ${t.dialogBg}`}>
-            <DialogHeader>
-              <DialogTitle className="text-2xl font-medium" style={{ color: t.dialogTitle }}>Enter Passcode</DialogTitle>
-              <DialogDescription className="italic" style={{ color: t.dialogDesc }}>
-                Please enter your 4-6 digit passcode to confirm this action.
-              </DialogDescription>
-            </DialogHeader>
-            <form onSubmit={submitPasscode} className="space-y-3">
-              <PinPad value={passcode} onChange={setPasscode} maxLength={6} isDark={isDark} />
-              <details className="space-y-2 px-1">
-                <summary className="cursor-pointer text-sm font-medium" style={{ color: t.noteLabelColor }}>Add a note (optional)</summary>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-widest" style={{ color: t.noteLabelColor }}>
-                    <StickyNote className="w-3.5 h-3.5" />
-                    <span>Add a note</span>
-                  </div>
-                  <span className="text-[10px]" style={{ color: t.dialogDesc }}>{noteText.length}/200</span>
-                </div>
-                <div className="relative group">
-                  <Textarea
-                    value={noteText}
-                    onChange={(e) => setNoteText(e.target.value)}
-                    placeholder="e.g. covering for Alex..."
-                    className={`h-24 text-sm resize-none ${t.noteInputBg} ${t.noteInputBorder} focus:border-[#4A5D45]/50 focus:ring-1 focus:ring-[#4A5D45]/20 rounded-xl placeholder:text-[#8C8C8C]/50 italic`}
-                    style={{ color: t.dialogTitle }}
-                    maxLength={200}
-                    data-testid="input-steepin-note"
-                  />
-                </div>
-              </details>
-              <div className="flex justify-end gap-4 pt-2">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  onClick={() => { setPasscodeDialogOpen(false); setNoteText(""); }}
-                  className="font-light" style={{ color: t.dialogDesc }}
-                  disabled={actionMutation.isPending}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  type="submit"
-                  className={`${t.confirmBtnBg} ${t.confirmBtnHover} text-white px-8 rounded-full font-light text-lg`}
-                  disabled={passcode.length < 4 || actionMutation.isPending}
-                >
-                  {actionMutation.isPending ? "Verifying..." : "Confirm"}
-                </Button>
-              </div>
-            </form>
-          </DialogContent>
-        </Dialog>
+        <PasscodeDialog
+          open={passcodeDialogOpen}
+          onDismiss={() => {
+            setPasscodeDialogOpen(false);
+            setPendingAction(null);
+            setPasscode("");
+            setNoteText("");
+          }}
+          pending={actionMutation.isPending}
+          onSubmit={submitPasscode}
+          passcode={passcode}
+          onPasscodeChange={setPasscode}
+          note={noteText}
+          onNoteChange={setNoteText}
+          palette={t}
+          font={font}
+        />
 
       </div>
     );
   }
 
   return (
-    <div className="h-[100dvh] flex flex-col font-serif relative overflow-hidden" style={{ backgroundColor: t.bg }}>
-      <BackgroundVector isDark={isDark} />
+    <div className={`h-[100dvh] flex flex-col ${font} relative overflow-hidden`} style={{ backgroundColor: t.bg }}>
+      {!classic && <BackgroundVector isDark={isDark} />}
       
       {((!isOnline || pendingCount > 0) || !deviceLocked) && (
         <header className="flex items-center gap-3 pt-3 pb-2 px-6 relative z-10 shrink-0">
@@ -1429,7 +1164,7 @@ export default function SteepInPage() {
             <Button
               variant="ghost"
               size="sm"
-              className={`${t.exitText} ${t.exitHoverBg} ${t.exitHoverText} text-xl font-light border ${t.exitBorder} ${t.exitBg} px-6 rounded-xl transition-[background-color,color] duration-150`}
+              className={`${t.exitText} ${t.exitHoverBg} ${t.exitHoverText} text-base font-medium border ${t.exitBorder} ${t.exitBg} px-4 rounded-lg transition-[background-color,color] duration-150`}
               onClick={() => setExitDialogOpen(true)}
               data-testid="button-exit-steepin-list"
             >
@@ -1440,170 +1175,207 @@ export default function SteepInPage() {
       )}
 
       <Dialog open={exitDialogOpen} onOpenChange={setExitDialogOpen}>
-        <DialogContent className={`sm:max-w-md font-serif ${t.dialogBg}`}>
-          <DialogHeader>
-            <DialogTitle className="text-2xl font-medium" style={{ color: t.dialogTitle }}>Exit SteepIn</DialogTitle>
-            <DialogDescription className="italic" style={{ color: t.dialogDesc }}>
+        <DialogContent
+          className={`steepin-dialog sm:max-w-md ${font} ${t.dialogBg} ${t.pinBtnBorder}`}
+          style={{ color: t.dialogTitle }}
+          fixedHeader={<DialogTitle className="text-xl font-medium">Exit SteepIn</DialogTitle>}
+        >
+          <div className="min-h-0 overflow-y-auto p-5 space-y-4">
+            <DialogDescription style={{ color: t.dialogDesc }}>
               Manager credentials are required to deactivate SteepIn mode.
             </DialogDescription>
-          </DialogHeader>
-          <form 
-            onSubmit={handleExitSteepIn} 
-            className="space-y-6" 
-            autoComplete="off" 
-            data-form-type="other"
-            noValidate
-          >
-            <div className="sr-only" aria-hidden="true">
-              <input type="text" name="user_name_login" tabIndex={-1} autoComplete="username" />
-              <input type="password" name="password_login" tabIndex={-1} autoComplete="current-password" />
-              <input type="email" name="email_address" tabIndex={-1} autoComplete="email" />
-            </div>
+            <form
+              onSubmit={handleExitSteepIn}
+              className="space-y-6"
+              autoComplete="off"
+              data-form-type="other"
+              noValidate
+            >
+              <div className="sr-only" aria-hidden="true">
+                <input type="text" name="user_name_login" tabIndex={-1} autoComplete="username" />
+                <input type="password" name="password_login" tabIndex={-1} autoComplete="current-password" />
+                <input type="email" name="email_address" tabIndex={-1} autoComplete="email" />
+              </div>
 
-            <div className="space-y-2">
-              <label className="text-[10px] font-bold uppercase tracking-[0.2em] opacity-70" style={{ color: t.noteLabelColor }}>
-                {"U S E R N A M E".split("").map((char, i) => <span key={i}>{char}</span>)}
-              </label>
-              <Input
-                name={`u_${Math.random().toString(36).substring(7)}`}
-                value={exitUsername}
-                onChange={(e) => setExitUsername(e.target.value)}
-                placeholder="Enter manager id"
-                required
-                autoComplete="off"
-                data-lpignore="true"
-                data-1p-ignore=""
-                data-bwignore=""
-                spellCheck={false}
-                className={`${t.noteInputBg} ${t.noteInputBorder} focus:border-[#4A5D45]/50 focus:ring-1 focus:ring-[#4A5D45]/20 rounded-xl h-12`}
-                style={{ color: t.dialogTitle }}
-                onFocus={(e) => { 
-                  e.target.removeAttribute("readonly");
-                  e.target.setAttribute("autocomplete", "off");
-                }}
-                readOnly
-              />
-            </div>
-            <div className="space-y-2">
-              <label className="text-[10px] font-bold uppercase tracking-[0.2em] opacity-70" style={{ color: t.noteLabelColor }}>
-                {"P A S S W O R D".split("").map((char, i) => <span key={i}>{char}</span>)}
-              </label>
-              <Input
-                type="password"
-                name={`p_${Math.random().toString(36).substring(7)}`}
-                value={exitPassword}
-                onChange={(e) => setExitPassword(e.target.value)}
-                placeholder="Enter manager key"
-                required
-                autoComplete="new-password"
-                data-lpignore="true"
-                data-1p-ignore=""
-                data-bwignore=""
-                spellCheck={false}
-                className={`${t.noteInputBg} ${t.noteInputBorder} focus:border-[#4A5D45]/50 focus:ring-1 focus:ring-[#4A5D45]/20 rounded-xl h-12`}
-                style={{ color: t.dialogTitle }}
-                onFocus={(e) => { 
-                  e.target.removeAttribute("readonly");
-                  e.target.setAttribute("autocomplete", "new-password");
-                }}
-                readOnly
-              />
-            </div>
-            <div className="flex justify-end gap-4 pt-2">
-              <Button
-                type="button"
-                variant="ghost"
-                className="font-light" style={{ color: t.dialogDesc }}
-                onClick={() => setExitDialogOpen(false)}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="submit"
-                className={`${t.confirmBtnBg} ${t.confirmBtnHover} text-white px-8 rounded-full font-light text-lg`}
-                disabled={exitMutation.isPending}
-              >
-                {exitMutation.isPending ? "Exiting..." : "Exit SteepIn"}
-              </Button>
-            </div>
-          </form>
+              <div className="space-y-2">
+                <label className="text-[10px] font-bold uppercase tracking-[0.2em] opacity-70" style={{ color: t.noteLabelColor }}>
+                  {"U S E R N A M E".split("").map((char, i) => <span key={i}>{char}</span>)}
+                </label>
+                <Input
+                  name={`u_${Math.random().toString(36).substring(7)}`}
+                  value={exitUsername}
+                  onChange={(e) => setExitUsername(e.target.value)}
+                  placeholder="Enter manager id"
+                  required
+                  autoComplete="off"
+                  data-lpignore="true"
+                  data-1p-ignore=""
+                  data-bwignore=""
+                  spellCheck={false}
+                  className={`${t.noteInputBg} ${t.noteInputBorder} focus:border-[#4A5D45]/50 focus:ring-1 focus:ring-[#4A5D45]/20 rounded-xl h-12`}
+                  style={{ color: t.dialogTitle }}
+                  onFocus={(e) => {
+                    e.target.removeAttribute("readonly");
+                    e.target.setAttribute("autocomplete", "off");
+                  }}
+                  readOnly
+                />
+              </div>
+              <div className="space-y-2">
+                <label className="text-[10px] font-bold uppercase tracking-[0.2em] opacity-70" style={{ color: t.noteLabelColor }}>
+                  {"P A S S W O R D".split("").map((char, i) => <span key={i}>{char}</span>)}
+                </label>
+                <Input
+                  type="password"
+                  name={`p_${Math.random().toString(36).substring(7)}`}
+                  value={exitPassword}
+                  onChange={(e) => setExitPassword(e.target.value)}
+                  placeholder="Enter manager key"
+                  required
+                  autoComplete="new-password"
+                  data-lpignore="true"
+                  data-1p-ignore=""
+                  data-bwignore=""
+                  spellCheck={false}
+                  className={`${t.noteInputBg} ${t.noteInputBorder} focus:border-[#4A5D45]/50 focus:ring-1 focus:ring-[#4A5D45]/20 rounded-xl h-12`}
+                  style={{ color: t.dialogTitle }}
+                  onFocus={(e) => {
+                    e.target.removeAttribute("readonly");
+                    e.target.setAttribute("autocomplete", "new-password");
+                  }}
+                  readOnly
+                />
+              </div>
+              <div className="flex justify-end gap-4 pt-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="font-light" style={{ color: t.dialogDesc }}
+                  onClick={() => setExitDialogOpen(false)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  className={`${t.confirmBtnBg} ${t.confirmBtnHover} text-white px-8 rounded-full font-light text-lg`}
+                  disabled={exitMutation.isPending}
+                >
+                  {exitMutation.isPending ? "Exiting..." : "Exit SteepIn"}
+                </Button>
+              </div>
+            </form>
+          </div>
         </DialogContent>
       </Dialog>
 
       <Dialog open={introDialogOpen} onOpenChange={setIntroDialogOpen}>
-        <DialogContent className={`sm:max-w-md font-serif ${t.dialogBg}`}>
-          <DialogHeader>
-            <DialogTitle className="text-xl font-medium flex items-center gap-2" style={{ color: t.dialogTitle }}>
-              <Info className="w-5 h-5" style={{ color: t.noteLabelColor }} />
-              Welcome to SteepIn
-            </DialogTitle>
-            <DialogDescription className="italic" style={{ color: t.dialogDesc }}>
+        <DialogContent
+          className={`steepin-dialog sm:max-w-md ${font} ${t.dialogBg} ${t.pinBtnBorder}`}
+          style={{ color: t.dialogTitle }}
+          fixedHeader={<DialogTitle className="text-xl font-medium">Welcome to SteepIn</DialogTitle>}
+        >
+          <div className="min-h-0 overflow-y-auto p-5 space-y-4">
+            <DialogDescription style={{ color: t.dialogDesc }}>
               A few tips to get started
             </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 py-2">
-            <div className="flex items-start gap-3">
-              <div className="w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0" style={{ backgroundColor: isDark ? "#2A2220" : "#F0F0E8" }}>
-                <span className="text-sm font-bold" style={{ color: t.noteLabelColor }}>1</span>
+            <div className="space-y-4 py-2">
+              <div className="flex items-start gap-3">
+                <div className="w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0" style={{ backgroundColor: classic ? t.bg : isDark ? "#2A2220" : "#F0F0E8" }}>
+                  <span className="text-sm font-bold" style={{ color: t.noteLabelColor }}>1</span>
+                </div>
+                <div>
+                  <p className="text-sm font-medium" style={{ color: t.leafNameDisplay }}>Lock this device</p>
+                  <p className="text-xs mt-0.5" style={{ color: t.dialogDesc }}>In Settings, go to Location Management and lock this device to prevent employees from exiting SteepIn mode.</p>
+                </div>
               </div>
-              <div>
-                <p className="text-sm font-medium" style={{ color: t.leafNameDisplay }}>Lock this device</p>
-                <p className="text-xs mt-0.5" style={{ color: t.dialogDesc }}>In Settings, go to Location Management and lock this device to prevent employees from exiting SteepIn mode.</p>
+              <div className="flex items-start gap-3">
+                <div className="w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0" style={{ backgroundColor: classic ? t.bg : isDark ? "#2A2220" : "#F0F0E8" }}>
+                  <span className="text-sm font-bold" style={{ color: t.noteLabelColor }}>2</span>
+                </div>
+                <div>
+                  <p className="text-sm font-medium" style={{ color: t.leafNameDisplay }}>Theme settings</p>
+                  <p className="text-xs mt-0.5" style={{ color: t.dialogDesc }}>Choose Spring, Autumn, Classic Light, Classic Dark, or Auto in Settings.</p>
+                </div>
+              </div>
+              <div className="flex items-start gap-3">
+                <div className="w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0" style={{ backgroundColor: classic ? t.bg : isDark ? "#2A2220" : "#F0F0E8" }}>
+                  <span className="text-sm font-bold" style={{ color: t.noteLabelColor }}>3</span>
+                </div>
+                <div>
+                  <p className="text-sm font-medium" style={{ color: t.leafNameDisplay }}>Works offline</p>
+                  <p className="text-xs mt-0.5" style={{ color: t.dialogDesc }}>Employees can clock in/out even without internet. Actions queue up and sync automatically when reconnected.</p>
+                </div>
               </div>
             </div>
-            <div className="flex items-start gap-3">
-              <div className="w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0" style={{ backgroundColor: isDark ? "#2A2220" : "#F0F0E8" }}>
-                <span className="text-sm font-bold" style={{ color: t.noteLabelColor }}>2</span>
-              </div>
-              <div>
-                <p className="text-sm font-medium" style={{ color: t.leafNameDisplay }}>Theme settings</p>
-                <p className="text-xs mt-0.5" style={{ color: t.dialogDesc }}>Choose between light, dark, or auto-schedule themes from Settings to match your venue's ambiance.</p>
-              </div>
+            <div className="flex justify-end pt-2">
+              <Button
+                onClick={() => setIntroDialogOpen(false)}
+                className={`${t.confirmBtnBg} ${t.confirmBtnHover} text-white px-8 rounded-full font-light text-lg`}
+                data-testid="button-dismiss-intro"
+              >
+                Got it
+              </Button>
             </div>
-            <div className="flex items-start gap-3">
-              <div className="w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0" style={{ backgroundColor: isDark ? "#2A2220" : "#F0F0E8" }}>
-                <span className="text-sm font-bold" style={{ color: t.noteLabelColor }}>3</span>
-              </div>
-              <div>
-                <p className="text-sm font-medium" style={{ color: t.leafNameDisplay }}>Works offline</p>
-                <p className="text-xs mt-0.5" style={{ color: t.dialogDesc }}>Employees can clock in/out even without internet. Actions queue up and sync automatically when reconnected.</p>
-              </div>
-            </div>
-          </div>
-          <div className="flex justify-end pt-2">
-            <Button
-              onClick={() => setIntroDialogOpen(false)}
-              className={`${t.confirmBtnBg} ${t.confirmBtnHover} text-white px-8 rounded-full font-light text-lg`}
-              data-testid="button-dismiss-intro"
-            >
-              Got it
-            </Button>
           </div>
         </DialogContent>
       </Dialog>
 
-      <div className="flex-1 overflow-y-auto pt-5 px-6 sm:px-12 pb-12 relative z-10" style={{ WebkitOverflowScrolling: "touch", overscrollBehaviorY: "contain", touchAction: "pan-y" } as React.CSSProperties}>
-        <div className="relative max-w-2xl mx-auto mb-8">
-          <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5" style={{ color: isDark ? "#7B6B5B" : "#6B6B6B" }} />
+      <div className="flex-1 overflow-y-auto pt-5 px-4 sm:px-12 pb-12 relative z-10" style={{ WebkitOverflowScrolling: "touch", overscrollBehaviorY: "contain", touchAction: "pan-y" } as React.CSSProperties}>
+        {classic && (
+          <div className="flex items-center justify-between max-w-4xl mx-auto mb-5" style={{ color: t.leafNameDisplay }}>
+            <h1 className="flex items-center gap-2 text-2xl font-semibold">
+              <Leaf className="size-6" style={{ color: isDark ? "#9DC1A8" : "#41694F" }} /> SteepIn
+            </h1>
+            <time className="text-xl font-medium tabular-nums">{liveTime}</time>
+          </div>
+        )}
+        <div className={classic ? "relative max-w-4xl mx-auto mb-4" : "relative max-w-2xl mx-auto mb-8"}>
+          <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5" style={{ color: t.leafRoleDisplay }} />
           <Input
             placeholder="Search by name or role..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className={`pl-12 h-14 ${t.searchBg} ${t.searchBorder} rounded-full text-lg font-light ${t.searchPlaceholder} shadow-sm ${t.searchFocusBg} transition-[background-color] duration-150`}
+            aria-label="Search by name or role"
+            className={`pl-12 ${classic ? "h-12 rounded-lg text-base" : "h-14 rounded-full text-lg font-light shadow-sm"} ${t.searchBg} ${t.searchBorder} ${t.searchPlaceholder} ${t.searchFocusBg} transition-colors`}
             style={{ color: t.leafNameDisplay }}
             data-testid="input-steepin-search"
           />
         </div>
-        <div className="hidden sm:grid grid-cols-2 lg:grid-cols-3 gap-6 max-w-4xl mx-auto">
-          {filteredEmployees.map((emp) => (
-            <EmployeeCard key={emp.id} emp={emp} onClick={handleSelectEmployee} isDark={isDark} />
-          ))}
-        </div>
-        <div className="sm:hidden space-y-3 max-w-lg mx-auto">
-          {filteredEmployees.map((emp) => (
-            <EmployeeCard key={emp.id} emp={emp} onClick={handleSelectEmployee} isDark={isDark} isMobile />
-          ))}
-        </div>
+        {classic ? (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 max-w-4xl mx-auto">
+            {filteredEmployees.map((emp) => (
+              <button
+                key={emp.id}
+                onClick={() => handleSelectEmployee(emp)}
+                className={`flex min-w-0 items-center gap-3 rounded-lg border p-4 text-left transition-colors ${t.buttonBg} ${t.buttonBorder} ${t.buttonText} ${t.buttonHoverBg}`}
+                data-testid={`card-employee-${emp.id}`}
+              >
+                <span className="grid size-10 shrink-0 place-items-center rounded-full font-semibold" style={{ backgroundColor: t.bg }}>
+                  {emp.name.charAt(0).toUpperCase()}
+                </span>
+                <span className="min-w-0 flex-1 break-words">
+                  <span className="block font-semibold">{emp.name}</span>
+                  {emp.role && <span className="block text-sm" style={{ color: t.leafRoleDisplay }}>{emp.role}</span>}
+                </span>
+                <ChevronRight className="size-4 shrink-0" style={{ color: t.leafRoleDisplay }} />
+              </button>
+            ))}
+            {!filteredEmployees.length && <p className="col-span-full py-4 text-center" style={{ color: t.leafRoleDisplay }}>No employees found.</p>}
+          </div>
+        ) : (
+          <>
+            <div className="hidden sm:grid grid-cols-2 lg:grid-cols-3 gap-6 max-w-4xl mx-auto">
+              {filteredEmployees.map((emp) => (
+                <EmployeeCard key={emp.id} emp={emp} onClick={handleSelectEmployee} isDark={isDark} />
+              ))}
+            </div>
+            <div className="sm:hidden space-y-3 max-w-lg mx-auto">
+              {filteredEmployees.map((emp) => (
+                <EmployeeCard key={emp.id} emp={emp} onClick={handleSelectEmployee} isDark={isDark} isMobile />
+              ))}
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

@@ -1,3 +1,5 @@
+import { resolveSteepInTheme } from "@shared/steepin-theme";
+import { readCachedSteepInTheme } from "@/lib/steepin-theme";
 import { useState, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@/lib/auth";
@@ -92,20 +94,10 @@ export default function LoginPage() {
   // for repeat visits — this only matters on first-ever visits.
   useEffect(() => {
     if (tab !== "steepin") return;
-    let isDark = false;
-    try {
-      const themeRaw = localStorage.getItem("leaflog_steepin_theme");
-      const theme = themeRaw ? JSON.parse(themeRaw) : null;
-      if (theme?.mode === "dark") {
-        isDark = true;
-      } else if (theme?.mode === "auto" || !theme) {
-        isDark = window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
-      }
-    } catch {
-      // ignore — fall back to light
-    }
+    const mode = resolveSteepInTheme(readCachedSteepInTheme());
+    if (mode === "classic-light" || mode === "classic-dark") return;
     const img = new Image();
-    img.src = isDark
+    img.src = mode === "dark"
       ? "/steepin-bg-watercolor-dark.webp"
       : "/steepin-bg-watercolor.webp";
   }, [tab]);

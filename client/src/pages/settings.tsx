@@ -1,3 +1,5 @@
+import { cacheSteepInTheme, readCachedSteepInTheme, steepInThemeKey } from "@/lib/steepin-theme";
+import type { SteepInTheme } from "@shared/steepin-theme";
 import { useEffect, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useLocation } from "wouter";
@@ -43,21 +45,6 @@ type ClockRoundingSettings = {
   enabled: boolean;
   available: boolean;
 };
-
-function readCachedSteepInTheme() {
-  try {
-    const cached = localStorage.getItem("leaflog_steepin_theme");
-    if (cached) {
-      const parsed = JSON.parse(cached);
-      return {
-        mode: parsed.mode || "light",
-        dayStartHour: parsed.dayStartHour ?? 7,
-        nightStartHour: parsed.nightStartHour ?? 19,
-      };
-    }
-  } catch {}
-  return { mode: "light", dayStartHour: 7, nightStartHour: 19 };
-}
 
 function useDeferredSettingsQueries() {
   const [enabled, setEnabled] = useState(false);
@@ -118,9 +105,6 @@ export default function SettingsPage() {
   } | null>(null);
   const [renamingDeviceId, setRenamingDeviceId] = useState<number | null>(null);
   const [renameDeviceValue, setRenameDeviceValue] = useState("");
-  const [themeMode, setThemeMode] = useState<string>(() => readCachedSteepInTheme().mode);
-  const [dayStartHour, setDayStartHour] = useState<number>(() => readCachedSteepInTheme().dayStartHour);
-  const [nightStartHour, setNightStartHour] = useState<number>(() => readCachedSteepInTheme().nightStartHour);
 
   const { theme: managerTheme, setTheme: setManagerTheme } = useTheme();
   const shouldLoadDeferredManagement = deferredSettingsQueriesEnabled && activeTab === "management";
@@ -232,34 +216,20 @@ export default function SettingsPage() {
     onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
 
-  useQuery<any>({
-    queryKey: ["/api/settings/steepin-theme"],
+  const { data: savedTheme, isFetching: themeLoading } = useQuery<SteepInTheme>({
+    queryKey: steepInThemeKey,
     enabled: activeTab === "aesthetic",
-    queryFn: async () => {
-      const res = await apiRequest("GET", "/api/settings/steepin-theme");
-      const s = await res.json();
-      setThemeMode(s.mode || "light");
-      setDayStartHour(s.dayStartHour ?? 7);
-      setNightStartHour(s.nightStartHour ?? 19);
-      return s;
-    },
+    placeholderData: readCachedSteepInTheme,
   });
 
   const updateThemeMutation = useMutation({
-    mutationFn: async (data: { mode?: string; dayStartHour?: number; nightStartHour?: number }) => {
-      const res = await apiRequest("PATCH", "/api/settings/steepin-theme", data);
+    mutationFn: async (data: SteepInTheme): Promise<SteepInTheme> => {
+      const res = await apiRequest("PATCH", steepInThemeKey[0], data);
       return res.json();
     },
     onSuccess: (data) => {
-      try {
-        localStorage.setItem("leaflog_steepin_theme", JSON.stringify({
-          mode: themeMode,
-          dayStartHour,
-          nightStartHour,
-          ...data,
-        }));
-      } catch {}
-      queryClient.invalidateQueries({ queryKey: ["/api/settings/steepin-theme"] });
+      cacheSteepInTheme(data);
+      queryClient.setQueryData(steepInThemeKey, data);
       toast({ title: "SteepIn theme updated" });
     },
     onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
@@ -574,13 +544,9 @@ export default function SettingsPage() {
         <SettingsAestheticTab
           managerTheme={managerTheme}
           setManagerTheme={setManagerTheme}
-          themeMode={themeMode}
-          setThemeMode={setThemeMode}
-          updateThemeMutation={updateThemeMutation}
-          dayStartHour={dayStartHour}
-          setDayStartHour={setDayStartHour}
-          nightStartHour={nightStartHour}
-          setNightStartHour={setNightStartHour}
+          theme={(updateThemeMutation.isPending && updateThemeMutation.variables) || savedTheme || readCachedSteepInTheme()}
+          disabled={themeLoading || updateThemeMutation.isPending}
+          updateTheme={updateThemeMutation.mutate}
         />
 
         <SettingsSubscriptionTab

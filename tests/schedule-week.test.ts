@@ -2,6 +2,31 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { formatScheduledHours, minutesByEmployee, projectedWeekMinutes, shiftMinutes } from "../client/src/lib/schedule-hours";
 import { employeeWindow } from "../client/src/lib/schedule-viewport";
+import { scheduleSheets } from "../client/src/lib/reports/schedule-pdf";
+
+test("weekly export balances employee columns, including large and uneven groups", () => {
+  const day = new Date(2026, 11, 14);
+  for (const n of [1, 4, 5, 9, 10, 18, 19, 30, 100, 301]) {
+    const { groups } = scheduleSheets(day, day, n);
+    const widths = groups.map(({ from, to }) => to - from);
+    assert.equal(groups[0].from, 0);
+    assert.equal(groups[groups.length - 1].to, n);
+    assert(groups.every(({ from }, i) => i === 0 || from === groups[i - 1].to));
+    assert(Math.max(...widths) <= 9 && Math.min(...widths) >= 1);
+    assert(Math.max(...widths) - Math.min(...widths) <= 1);
+  }
+});
+
+test("weekly export respects partial weeks, Sunday nights and the end of the year", () => {
+  const from = new Date(2026, 11, 27);
+  const to = new Date(2027, 0, 5);
+  const { weeks } = scheduleSheets(from, to, 18);
+  assert.deepEqual(weeks.map((week) => week.length), [1, 7, 2]);
+  assert.deepEqual(weeks.map((week) => week[0].getDay()), [0, 1, 1]);
+  assert.equal(weeks[2][1].getTime(), to.getTime());
+  assert.throws(() => scheduleSheets(to, from, 18));
+  assert.throws(() => scheduleSheets(from, to, 0));
+});
 
 const early = { id: 1, employeeId: 7, status: "scheduled", startTime: "07:35:00", endTime: "14:55:00" };
 const late = { ...early, id: 2, startTime: "18:00", endTime: "03:55" };

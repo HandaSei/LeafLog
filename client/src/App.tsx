@@ -1,3 +1,5 @@
+import { resolveSteepInTheme } from "@shared/steepin-theme";
+import { classicBackgrounds, readCachedSteepInTheme } from "@/lib/steepin-theme";
 import { Switch, Route, Redirect } from "wouter";
 import { lazy, Suspense, useEffect, useState, type CSSProperties } from "react";
 import { queryClient } from "./lib/queryClient";
@@ -48,12 +50,16 @@ function PageFallback() {
 }
 
 function SteepInFallback() {
+  const mode = resolveSteepInTheme(readCachedSteepInTheme());
+  if (mode === "classic-light" || mode === "classic-dark") {
+    return <div className="min-h-screen" style={{ backgroundColor: classicBackgrounds[mode] }} />;
+  }
   return (
-    <div className="min-h-screen relative overflow-hidden" style={{ backgroundColor: "#F0EDE6" }}>
+    <div className="min-h-screen relative overflow-hidden" style={{ backgroundColor: mode === "dark" ? "#1F1A17" : "#F0EDE6" }}>
       <div
         className="absolute inset-0"
         style={{
-          backgroundImage: "url('/steepin-bg-watercolor.webp')",
+          backgroundImage: mode === "dark" ? "url('/steepin-bg-watercolor-dark.webp')" : "url('/steepin-bg-watercolor.webp')",
           backgroundSize: "cover",
           backgroundPosition: "center",
           backgroundRepeat: "no-repeat",

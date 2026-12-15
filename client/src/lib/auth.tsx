@@ -3,6 +3,7 @@ import { useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient, onAuthError } from "@/lib/queryClient";
 import { isActiveUnarchivedEmployee } from "@/lib/employees";
 import { API_BASE_URL } from "@/lib/api-base";
+import { cacheSteepInTheme, steepInThemeKey } from "@/lib/steepin-theme";
 import { getDeviceName, getOrCreateDeviceId } from "@/lib/device";
 import type { PaidTrialTierId } from "@shared/subscription";
 const AUTH_CACHE_KEY = "leaflog_auth_state";
@@ -174,9 +175,8 @@ async function fetchBootstrapWithTimeout(retryCount = 0, timeoutMs = BOOTSTRAP_T
       }
     }
     if (data.steepinThemeSettings) {
-      try {
-        localStorage.setItem("leaflog_steepin_theme", JSON.stringify(data.steepinThemeSettings));
-      } catch {}
+      cacheSteepInTheme(data.steepinThemeSettings);
+      queryClient.setQueryData(steepInThemeKey, data.steepinThemeSettings);
     }
     const auth = data.auth ?? null;
     if (auth?.authenticated) {

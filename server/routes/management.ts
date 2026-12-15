@@ -1,3 +1,4 @@
+import { isSteepInThemeMode } from "@shared/steepin-theme";
 import type { Router } from "express";
 import bcrypt from "bcryptjs";
 import { format, parseISO, subDays } from "date-fns";
@@ -591,8 +592,7 @@ export function registerManagementRoutes(router: Router) {
   router.patch("/api/settings/steepin-theme", requireRole("admin", "manager"), async (req, res) => {
     const { mode, dayStartHour, nightStartHour } = req.body;
     const accountId = req.session.userId!;
-    const validModes = ["light", "dark", "auto"];
-    if (mode && !validModes.includes(mode)) {
+    if (mode !== undefined && !isSteepInThemeMode(mode)) {
       return res.status(400).json({ message: "Invalid theme mode" });
     }
     const updates: any = {};

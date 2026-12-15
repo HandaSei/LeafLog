@@ -96,7 +96,7 @@ export function AppSidebar() {
                         isActive={isActive}
                         data-testid={`nav-${item.title.toLowerCase()}`}
                       >
-                        <Link href={item.url}>
+                        <Link href={item.url} state={item.url === "/timesheets" ? { openToday: true } : undefined}>
                           <item.icon className="w-4 h-4" />
                           <span>{item.title}</span>
                         </Link>

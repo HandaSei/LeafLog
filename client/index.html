@@ -113,25 +113,31 @@
         (function() {
           try {
             var raw = localStorage.getItem('leaflog_auth_state');
-            var auth = raw ? JSON.parse(raw) : null;
+            var cached = raw ? JSON.parse(raw) : null;
+            var auth = cached && cached.auth ? (cached.expiresAt > Date.now() ? cached.auth : null) : cached;
             if (auth && auth.steepinMode) {
               var isDark = false;
+              var el = document.getElementById('_ll_steepin');
               try {
                 var themeRaw = localStorage.getItem('leaflog_steepin_theme');
                 if (themeRaw) {
                   var theme = JSON.parse(themeRaw);
+                  if (theme.mode === 'classic-dark' || theme.mode === 'classic-light') {
+                    el.style.backgroundColor = theme.mode === 'classic-dark' ? '#131516' : '#F6F7F7';
+                    el.querySelector('._ll_bg').style.display = 'none';
+                    el.style.display = '';
+                    return;
+                  }
                   if (theme.mode === 'dark') isDark = true;
                   else if (theme.mode === 'auto') {
                     var hour = new Date().getHours();
-                    var day = theme.dayStartHour || 7;
-                    var night = theme.nightStartHour || 19;
+                    var day = theme.dayStartHour ?? 7;
+                    var night = theme.nightStartHour ?? 19;
                     if (day < night) isDark = !(hour >= day && hour < night);
                     else isDark = !(hour >= day || hour < night);
                   }
                 }
               } catch(e2) {}
-              var el = document.getElementById('_ll_steepin');
-              document.body.style.backgroundColor = isDark ? '#1A1F1A' : '#F0EDE6';
               if (isDark) el.classList.add('_ll_dark');
               el.style.display = '';
               var preloads = ['/full-logo.webp', '/leaf-logo.webp'];

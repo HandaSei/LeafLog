@@ -120,6 +120,7 @@ export function MobileBottomNav() {
               <Link
                 key={tab.url}
                 href={tab.url}
+                state={tab.url === "/timesheets" ? { openToday: true } : undefined}
                 className="flex-1 flex flex-col items-center justify-center gap-0.5 rounded-xl mx-0.5 my-1 transition-colors"
                 style={active ? { backgroundColor: `${PRIMARY}18` } : undefined}
                 data-testid={`mobile-nav-${tab.title.toLowerCase()}`}
