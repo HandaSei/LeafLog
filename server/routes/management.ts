@@ -4,7 +4,8 @@ import bcrypt from "bcryptjs";
 import { format, parseISO, subDays } from "date-fns";
 import { adminGiftSubscriptionSchema, breakPolicySchema, clockRoundingSettingsSchema, notificationSettingsSchema, steepInThemePatchSchema, type Account } from "@shared/schema";
 import { computeEffectiveSubscription } from "@shared/subscription";
-import { requireAuth, requireRole } from "../auth";
+import { requireAuth, requireRole, requireSession } from "../auth";
+import { kioskRoster, kioskUser } from "../services/kiosk-data";
 import { pool, storage } from "../storage";
 import { DATE_ONLY_RE, type RecentEntryRow } from "./utils";
 import { addManagerSSEClient, removeManagerSSEClient } from "../sse";
@@ -73,12 +74,8 @@ function parseGiftExpiresAt(value: string | null | undefined) {
 export function registerManagementRoutes(router: Router) {
   // === TIMESHEET BACKUPS ===
   router.get("/api/backups", requireRole("admin", "manager"), async (req, res) => {
-    try {
-      const backups = await storage.getTimesheetBackups(req.session.userId!);
-      res.json(await getVisibleBackupsForSubscription(req.session.userId!, backups));
-    } catch (err: any) {
-      res.status(500).json({ message: err.message });
-    }
+    const backups = await storage.getTimesheetBackups(req.session.userId!);
+    res.json(await getVisibleBackupsForSubscription(req.session.userId!, backups));
   });
 
   router.post("/api/backups", requireRole("admin", "manager"), async (req, res) => {
@@ -90,7 +87,7 @@ export function registerManagementRoutes(router: Router) {
       if (err instanceof RinseFeatureLimitError) {
         return sendRinseFeatureLimitError(res, err);
       }
-      res.status(500).json({ message: err.message });
+      throw err;
     }
   });
 
@@ -105,19 +102,16 @@ export function registerManagementRoutes(router: Router) {
       if (err instanceof RinseFeatureLimitError) {
         return sendRinseFeatureLimitError(res, err);
       }
-      res.status(err.message === "Backup not found" ? 404 : 500).json({ message: err.message });
+      if (err.message === "Backup not found") return res.status(404).json({ message: err.message });
+      throw err;
     }
   });
 
   router.delete("/api/backups/:id", requireRole("admin", "manager"), async (req, res) => {
-    try {
-      const id = Number(req.params.id);
-      if (isNaN(id)) return res.status(400).json({ message: "Invalid backup id" });
-      await storage.deleteTimesheetBackup(id, req.session.userId!);
-      res.json({ ok: true });
-    } catch (err: any) {
-      res.status(500).json({ message: err.message });
-    }
+    const id = Number(req.params.id);
+    if (isNaN(id)) return res.status(400).json({ message: "Invalid backup id" });
+    await storage.deleteTimesheetBackup(id, req.session.userId!);
+    res.json({ ok: true });
   });
 
   // === CUSTOM ROLES ===
@@ -159,7 +153,7 @@ export function registerManagementRoutes(router: Router) {
     if (duplicate) {
       return res.status(400).json({ message: "A role with this name already exists" });
     }
-    const role = await storage.updateCustomRole(Number(req.params.id), name.trim(), color);
+    const role = await storage.updateCustomRole(Number(req.params.id), req.session.userId!, name.trim(), color);
     if (!role) return res.status(404).json({ message: "Role not found" });
     if (color && currentRole) {
       await storage.updateEmployeeColorsByRole(name.trim(), color, req.session.userId!);
@@ -186,7 +180,7 @@ export function registerManagementRoutes(router: Router) {
   });
 
   router.delete("/api/roles/:id", requireRole("admin", "manager"), async (req, res) => {
-    await storage.deleteCustomRole(Number(req.params.id));
+    await storage.deleteCustomRole(Number(req.params.id), req.session.userId!);
     res.status(204).send();
   });
 
@@ -229,7 +223,7 @@ export function registerManagementRoutes(router: Router) {
   });
 
   // === BREAK POLICY ===
-  router.get("/api/settings/break-policy", requireAuth, async (req, res) => {
+  router.get("/api/settings/break-policy", requireSession, async (req, res) => {
     const policy = await storage.getBreakPolicy(req.session.userId!);
     res.json(policy);
   });
@@ -500,7 +494,7 @@ export function registerManagementRoutes(router: Router) {
     const finalNotificationCount = createdSubscriptionNotice
       ? await storage.getUnreadNotificationCount(accountId)
       : notificationCount;
-    const authUser = {
+    const authUser = isSteepInSession ? kioskUser(account) : {
       id: account.id,
       username: account.username,
       role: account.role,
@@ -511,7 +505,7 @@ export function registerManagementRoutes(router: Router) {
     const isSteepIn = isSteepInSession;
     const employeesForResponse = await sanitizeEmployeesForRinseBreakPolicy(accountId, employees);
     const steepinEmployees = isSteepIn
-      ? employeesForResponse.filter((e: any) => e.status === "active" && !e.hiddenFromSteepin)
+      ? kioskRoster(employeesForResponse)
       : employeesForResponse;
     const response: any = {
       auth: {
@@ -581,14 +575,13 @@ export function registerManagementRoutes(router: Router) {
     res.json(response);
   });
 
-  router.get("/api/settings/steepin-theme", requireAuth, async (req, res) => {
+  router.get("/api/settings/steepin-theme", requireSession, async (req, res) => {
     const account = await storage.getAccount(req.session.userId!);
     if (!account) return res.status(404).json({ message: "Account not found" });
     res.json(kioskTheme(account));
   });
 
   router.patch("/api/settings/steepin-theme", requireRole("admin", "manager"), async (req, res) => {
-    if (req.session.steepinMode) return res.status(403).json({ message: "Manager access required." });
     const parsed = steepInThemePatchSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ message: "Invalid SteepIn theme or schedule" });
     const { mode, dayTheme, nightTheme, dayStartHour, nightStartHour } = parsed.data;
@@ -647,7 +640,7 @@ export function registerManagementRoutes(router: Router) {
   });
 
   // === KIOSK DEVICES ===
-  router.post("/api/devices/register", requireAuth, async (req, res) => {
+  router.post("/api/devices/register", requireSession, async (req, res) => {
     const { deviceId, deviceName } = req.body;
     if (!deviceId || typeof deviceId !== "string") {
       return res.status(400).json({ message: "deviceId is required" });
@@ -665,7 +658,7 @@ export function registerManagementRoutes(router: Router) {
     }
   });
 
-  router.get("/api/devices/check", requireAuth, async (req, res) => {
+  router.get("/api/devices/check", requireSession, async (req, res) => {
     const { deviceId } = req.query;
     if (!deviceId || typeof deviceId !== "string") {
       return res.status(400).json({ message: "deviceId is required" });

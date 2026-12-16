@@ -12,6 +12,7 @@
     "bump-sw": "node scripts/bump-sw-version.js",
     "start": "node scripts/run-env.mjs production node dist/index.cjs",
     "check": "tsc",
+    "test:access": "tsx --test tests/access-boundaries.test.ts",
     "test:timesheet-engine": "tsx tests/timesheet-session-engine.test.ts",
     "test:dashboard-clock": "tsx tests/dashboard-clock-status.test.ts",
     "test:clock-rounding": "tsx --test tests/clock-rounding.test.ts",
@@ -19,7 +20,7 @@
     "test:schedule-week": "tsx --test tests/schedule-week.test.ts",
     "test:steepin-theme": "tsx --test tests/steepin-theme.test.ts",
     "test:overnight": "node tests/overnight-flow.test.mjs",
-    "validate": "npm run check && npm run test:timesheet-engine && npm run test:dashboard-clock && npm run test:clock-rounding && npm run test:schedule-order && npm run test:schedule-week && npm run test:steepin-theme && npm run test:overnight",
+    "validate": "npm run check && npm run test:access && npm run test:timesheet-engine && npm run test:dashboard-clock && npm run test:clock-rounding && npm run test:schedule-order && npm run test:schedule-week && npm run test:steepin-theme && npm run test:overnight",
     "db:push": "drizzle-kit push"
   },
   "dependencies": {

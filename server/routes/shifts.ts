@@ -14,7 +14,6 @@ import {
 
 export function registerShiftRoutes(router: Router) {
   router.patch("/api/schedule/employee-order", requireRole("admin", "manager"), async (req, res) => {
-    if (req.session.steepinMode) return res.status(403).json({ message: "Manager access required." });
     const change = scheduleOrderSchema.safeParse(req.body);
     if (!change.success) return res.status(400).json({ message: "Invalid employee order." });
     const accountId = req.session.userId!;
@@ -144,7 +143,7 @@ export function registerShiftRoutes(router: Router) {
   });
 
   router.get("/api/shifts/:id", requireAuth, async (req, res) => {
-    const shift = await storage.getShift(Number(req.params.id));
+    const shift = await storage.getShift(Number(req.params.id), req.session.userId!);
     if (!shift) return res.status(404).json({ message: "Shift not found" });
     res.json(shift);
   });
@@ -250,12 +249,8 @@ export function registerShiftRoutes(router: Router) {
     if (!partial.success) {
       return res.status(400).json({ message: partial.error.issues[0].message });
     }
-    const existing = await storage.getShift(Number(req.params.id));
+    const existing = await storage.getShift(Number(req.params.id), req.session.userId!);
     if (!existing) return res.status(404).json({ message: "Shift not found" });
-    const emp = await storage.getEmployee(existing.employeeId);
-    if (!emp || emp.ownerAccountId !== req.session.userId) {
-      return res.status(403).json({ message: "Access denied" });
-    }
     const shiftPatch = partial.data as Partial<{
       employeeId: number;
       date: string;
@@ -264,6 +259,12 @@ export function registerShiftRoutes(router: Router) {
       [key: string]: any;
     }>;
     const employeeId = shiftPatch.employeeId ?? existing.employeeId;
+    if (employeeId !== existing.employeeId) {
+      const target = await storage.getEmployee(employeeId);
+      if (!target || target.ownerAccountId !== req.session.userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+    }
     const date = shiftPatch.date ?? existing.date;
     const startTime = shiftPatch.startTime ?? existing.startTime;
     const endTime = shiftPatch.endTime ?? existing.endTime;
@@ -311,7 +312,7 @@ export function registerShiftRoutes(router: Router) {
         return res.status(409).json({ message: `This overnight shift overlaps with an existing shift on the next day (${nextConflict2.startTime.slice(0,5)}–${nextConflict2.endTime.slice(0,5)}) for this employee.` });
       }
     }
-    const shift = await storage.updateShift(Number(req.params.id), shiftPatch);
+    const shift = await storage.updateShift(Number(req.params.id), shiftPatch, req.session.userId!);
     if (shift) {
       broadcastManagerUpdate(req.session.userId!, {
         type: "shifts-changed",
@@ -325,8 +326,7 @@ export function registerShiftRoutes(router: Router) {
   });
 
   router.delete("/api/shifts/:id", requireRole("admin", "manager"), async (req, res) => {
-    const existing = await storage.getShift(Number(req.params.id));
-    await storage.deleteShift(Number(req.params.id));
+    const existing = await storage.deleteShift(Number(req.params.id), req.session.userId!);
     if (existing) {
       broadcastManagerUpdate(req.session.userId!, {
         type: "shifts-changed",

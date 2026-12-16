@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import pg from "pg";
+import bcrypt from "bcryptjs";
+import { randomBytes } from "node:crypto";
 
 const BASE_URL = process.env.TEST_BASE_URL || "http://localhost:5000";
 const DB_URL =
@@ -27,10 +29,13 @@ const fail = (msg) => {
 };
 const pass = (msg) => console.log(`  ✓ ${msg}`);
 
+let sessionCookie;
+let testAccountId;
+
 async function postAction(body) {
   const res = await fetch(`${BASE_URL}/api/steepin/action`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", Cookie: sessionCookie },
     body: JSON.stringify(body),
   });
   let json = null;
@@ -55,25 +60,23 @@ async function setup() {
   console.log(`  cutover midnight (UTC) = ${cutover.toISOString()}`);
   console.log(`  session calendar date  = ${sessionDate} (UTC)`);
 
-  // Account: reuse "overnight-test-admin" if present, else create.
-  let accountId;
-  const acc = await pool.query(
-    "SELECT id FROM accounts WHERE username = 'overnight-test-admin' LIMIT 1"
+  // Use the real kiosk login without modifying credentials on any existing account.
+  const username = "overnight-" + randomBytes(8).toString("hex");
+  const password = randomBytes(24).toString("hex");
+  const created = await pool.query(
+    `INSERT INTO accounts (username, password, role, agency_name, timezone)
+     VALUES ($1, $2, 'manager', 'OvernightTest', 'UTC') RETURNING id`,
+    [username, await bcrypt.hash(password, 10)]
   );
-  if (acc.rows[0]) {
-    accountId = acc.rows[0].id;
-    await pool.query(
-      "UPDATE accounts SET timezone = 'UTC', agency_name = 'OvernightTest' WHERE id = $1",
-      [accountId]
-    );
-  } else {
-    const ins = await pool.query(
-      `INSERT INTO accounts (username, password, role, agency_name, timezone, email_verified)
-       VALUES ('overnight-test-admin', 'not-a-real-hash', 'manager', 'OvernightTest', 'UTC', true)
-       RETURNING id`
-    );
-    accountId = ins.rows[0].id;
-  }
+  const accountId = created.rows[0].id;
+  testAccountId = accountId;
+  const login = await fetch(`${BASE_URL}/api/auth/steepin-login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password }),
+  });
+  sessionCookie = login.headers.get("set-cookie")?.split(";")[0];
+  if (!login.ok || !sessionCookie) throw new Error(`Test kiosk login failed (${login.status})`);
 
   // Notification settings live on the accounts row itself.
   await pool.query(
@@ -124,6 +127,18 @@ async function run() {
   const ctx = await setup();
   const { accountId, employeeId, cutover, sessionDate } = ctx;
   try {
+    for (const [path, cookie, expected] of [
+      ["/api/employees", sessionCookie, 403],
+      ["/api/roles", sessionCookie, 403],
+      [`/api/steepin/entries/${employeeId}`, null, 401],
+      [`/api/steepin/entries/${employeeId}`, sessionCookie, 200],
+    ]) {
+      const res = await fetch(BASE_URL + path, { headers: cookie ? { Cookie: cookie } : {} });
+      await res.body?.cancel();
+      if (res.status !== expected) fail(`${path}: expected ${expected}, got ${res.status}`);
+      else pass(`${path}: correct access (${expected})`);
+    }
+
     const t = (offsetMs) => new Date(cutover.getTime() + offsetMs).toISOString();
 
     // Times relative to UTC midnight cutover:
@@ -433,7 +448,15 @@ async function runNonUtcScenario({ accountId }) {
     console.error("FATAL:", err);
     exitCode = 2;
   } finally {
-    await pool.end();
+    try {
+      if (sessionCookie) {
+        await fetch(`${BASE_URL}/api/auth/logout`, { method: "POST", headers: { Cookie: sessionCookie } })
+          .catch(() => console.warn("Test session logout failed"));
+      }
+      if (testAccountId) await pool.query("DELETE FROM accounts WHERE id = $1", [testAccountId]);
+    } finally {
+      await pool.end();
+    }
   }
   console.log("");
   if (failures.length === 0 && exitCode === 0) {

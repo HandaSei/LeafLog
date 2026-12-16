@@ -32,10 +32,6 @@ export async function runMigrations() {
       created_at timestamp DEFAULT now()
     )
   `);
-  await pool.query(`
-    UPDATE accounts SET role = 'admin'
-    WHERE agency_name = 'LeafLog' AND role = 'manager'
-  `);
   await pool.query(`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS subscription_tier text`);
   await pool.query(`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS subscription_status text`);
   await pool.query(`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS subscription_trial_ends_at timestamp`);

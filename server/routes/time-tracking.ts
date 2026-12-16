@@ -1,8 +1,9 @@
-import type { Router } from "express";
+import type { RequestHandler, Router } from "express";
 import { format } from "date-fns";
 import { isOpenSessionEntryType } from "@shared/timekeeping";
 import type { TimeEntry } from "@shared/schema";
-import { requireAuth, requireRole } from "../auth";
+import { requireAuth, requireRole, requireSession } from "../auth";
+import { kioskEntry, kioskRoster } from "../services/kiosk-data";
 import { storage, pool } from "../storage";
 import { addSSEClient, broadcastEntryUpdate, removeSSEClient } from "../sse";
 import { autoCloseStaleSession } from "./auto-close";
@@ -16,12 +17,25 @@ import {
   sanitizeEmployeesForRinseBreakPolicy,
 } from "../services/subscription-limits";
 
+const requireCurrentEmployee: RequestHandler = async (req, res, next) => {
+  const employeeId = Number(req.params.employeeId);
+  if (!Number.isSafeInteger(employeeId) || employeeId <= 0) {
+    return res.status(400).json({ message: "Invalid employee ID" });
+  }
+  const employee = await storage.getEmployee(employeeId);
+  if (!employee || employee.ownerAccountId !== req.session.userId ||
+      (req.session.steepinMode && (employee.status !== "active" || employee.hiddenFromSteepin))) {
+    return res.status(404).json({ message: "Employee not found" });
+  }
+  next();
+};
+
 export function registerTimeTrackingRoutes(router: Router) {
-  router.get("/api/steepin/employees", requireAuth, async (req, res) => {
+  router.get("/api/steepin/employees", requireSession, async (req, res) => {
     const ownerAccountId = req.session.userId!;
     const emps = await storage.getEmployees(ownerAccountId);
     const sanitizedEmployees = await sanitizeEmployeesForRinseBreakPolicy(ownerAccountId, emps);
-    res.json(sanitizedEmployees.filter(e => e.status === "active" && !e.hiddenFromSteepin));
+    res.json(kioskRoster(sanitizedEmployees));
   });
 
   // Batched fetch of "current view" entries for every active kiosk employee
@@ -29,7 +43,7 @@ export function registerTimeTrackingRoutes(router: Router) {
   // its per-employee cache from one request instead of N. This avoids the
   // 13× /api/steepin/entries/:id storm on initial mount when bootstrap was
   // taken before the user entered SteepIn mode.
-  router.get("/api/steepin/entries/batch", requireAuth, async (req, res) => {
+  router.get("/api/steepin/entries/batch", requireSession, async (req, res) => {
     const ownerAccountId = req.session.userId!;
     const emps = await storage.getEmployees(ownerAccountId);
     const activeEmps = emps.filter(e => e.status === "active" && !e.hiddenFromSteepin);
@@ -64,7 +78,7 @@ export function registerTimeTrackingRoutes(router: Router) {
         timestamp: r.timestamp,
         date: r.date,
         role: r.role ?? null,
-        notes: r.notes ?? null,
+        notes: req.session.steepinMode ? null : r.notes ?? null,
         isUnpaid: r.is_unpaid ?? false,
         source: (r.source as TimeEntry["source"]) ?? "employee",
       });
@@ -88,7 +102,7 @@ export function registerTimeTrackingRoutes(router: Router) {
     res.json(result);
   });
 
-  router.get("/api/steepin/entries/:employeeId", async (req, res) => {
+  router.get("/api/steepin/entries/:employeeId", requireSession, requireCurrentEmployee, async (req, res) => {
     await autoCloseStaleSession(Number(req.params.employeeId));
     const todayStr = format(new Date(), "yyyy-MM-dd");
     let entries = await storage.getTimeEntriesByEmployeeAndDate(Number(req.params.employeeId), todayStr);
@@ -99,7 +113,7 @@ export function registerTimeTrackingRoutes(router: Router) {
         entries = await storage.getTimeEntriesByEmployeeAndDate(Number(req.params.employeeId), openDate);
       }
     }
-    res.json(entries);
+    res.json(req.session.steepinMode ? entries.map(kioskEntry) : entries);
   });
 
   // Legacy check endpoint — replaced by SSE stream. Returns static response
@@ -108,11 +122,8 @@ export function registerTimeTrackingRoutes(router: Router) {
     res.json({ deprecated: true, useStream: true });
   });
 
-  router.get("/api/steepin/entries/:employeeId/stream", (req, res) => {
+  router.get("/api/steepin/entries/:employeeId/stream", requireSession, requireCurrentEmployee, (req, res) => {
     const employeeId = Number(req.params.employeeId);
-    if (isNaN(employeeId)) {
-      return res.status(400).json({ message: "Invalid employee ID" });
-    }
 
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
@@ -152,6 +163,10 @@ export function registerTimeTrackingRoutes(router: Router) {
       return res.json(entries);
     }
     if (employeeId && date) {
+      const employee = await storage.getEmployee(employeeId);
+      if (!employee || employee.ownerAccountId !== ownerAccountId) {
+        return res.status(404).json({ message: "Employee not found" });
+      }
       if (await isBlockedByRinseTimesheetHistory(ownerAccountId, date)) {
         return res.json([]);
       }
@@ -183,8 +198,8 @@ export function registerTimeTrackingRoutes(router: Router) {
     res.json(entries);
   });
 
-  router.post("/api/steepin/action", async (req, res) => {
-    const actionResult = await handleKioskAction(req.body);
+  router.post("/api/steepin/action", requireSession, async (req, res) => {
+    const actionResult = await handleKioskAction(req.body, req.session.userId!);
     res.status(actionResult.status).json(actionResult.body);
   });
 
@@ -230,10 +245,8 @@ export function registerTimeTrackingRoutes(router: Router) {
     }
     const entry = await storage.updateTimeEntry(id, updateData, req.session.userId!);
     if (!entry) {
-      console.warn(`[PATCH /api/steepin/entries/${id}] No row matched. ownerAccountId=${req.session.userId}, body=${JSON.stringify(req.body)}`);
       return res.status(404).json({ message: "Entry not found" });
     }
-    console.log(`[PATCH /api/steepin/entries/${id}] OK. ownerAccountId=${req.session.userId}, fields=${Object.keys(updateData).join(",")}, savedNotes=${JSON.stringify(entry.notes)}, savedSource=${entry.source}`);
     broadcastEntryUpdate(entry.employeeId, {
       type: entry.type,
       timestamp: entry.timestamp instanceof Date ? entry.timestamp.toISOString() : String(entry.timestamp),
@@ -337,12 +350,7 @@ export function registerTimeTrackingRoutes(router: Router) {
 
   // === CSV IMPORT ===
   router.post("/api/timesheets/import-csv", requireRole("admin", "manager"), async (req, res) => {
-    try {
-      const importResult = await importTimesheetCsv(req.session.userId!, req.body);
-      res.status(importResult.status).json(importResult.body);
-    } catch (err: any) {
-      console.error("CSV import error:", err);
-      res.status(500).json({ message: err.message || "Import failed" });
-    }
+    const importResult = await importTimesheetCsv(req.session.userId!, req.body);
+    res.status(importResult.status).json(importResult.body);
   });
 }

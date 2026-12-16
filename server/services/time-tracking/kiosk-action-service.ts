@@ -14,6 +14,7 @@ import {
   roundClockAction,
 } from "./clock-rounding";
 import { canUsePaidPlanFeatures } from "../subscription-limits";
+import { kioskEntry } from "../kiosk-data";
 
 type KioskActionBody = {
   employeeId?: unknown;
@@ -30,7 +31,7 @@ type KioskActionResult = {
 
 const result = (status: number, body: unknown): KioskActionResult => ({ status, body });
 
-export async function handleKioskAction(body: KioskActionBody): Promise<KioskActionResult> {
+export async function handleKioskAction(body: KioskActionBody, ownerAccountId: number): Promise<KioskActionResult> {
   const { employeeId, type, passcode, notes, offlineTimestamp } = body;
   if (!employeeId || !type || !passcode) {
     return result(400, { message: "Employee ID, action type, and passcode are required" });
@@ -38,7 +39,7 @@ export async function handleKioskAction(body: KioskActionBody): Promise<KioskAct
 
   const employeeIdNum = Number(employeeId);
   const emp = await storage.getEmployee(employeeIdNum);
-  if (!emp) return result(404, { message: "Employee not found" });
+  if (!emp || emp.ownerAccountId !== ownerAccountId) return result(404, { message: "Employee not found" });
   if (emp.status !== "active" || emp.hiddenFromSteepin) {
     return result(403, { message: "Employee is archived" });
   }
@@ -395,5 +396,5 @@ export async function handleKioskAction(body: KioskActionBody): Promise<KioskAct
     }
   }
 
-  return result(201, { ...entry, entries: updatedEntries, ...(rounding ? { rounding } : {}) });
+  return result(201, { ...kioskEntry(entry), entries: updatedEntries.map(kioskEntry), ...(rounding ? { rounding } : {}) });
 }

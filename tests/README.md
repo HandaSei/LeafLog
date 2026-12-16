@@ -16,8 +16,8 @@ They use direct DB access only for setup/teardown.
 Verifies the cross-midnight SteepIn fix and the timezone-aware notification
 math from Task #9. The test:
 
-1. Creates a fresh test employee under the `overnight-test-admin` account
-   (created on first run) with an overnight shift `23:00 → 02:00`.
+1. Creates a temporary manager account, signs in to SteepIn and creates
+   a test employee with an overnight shift `23:00 → 02:00`.
 2. Posts `clock-in`, `break-start`, `break-end`, `clock-out` to
    `/api/steepin/action` using `offlineTimestamp` to straddle UTC midnight.
 3. Asserts:
@@ -30,9 +30,7 @@ math from Task #9. The test:
      `409`.
    - Late and early alerts DO fire for a separate employee whose clock
      events are genuinely late/early across the midnight cutover.
-4. Cleans up all test rows it created (employees, shifts, entries,
-   notifications). The shared `overnight-test-admin` account is reused
-   across runs.
+4. Cleans up the test data, signs out and removes the temporary account.
 
 Run with:
 

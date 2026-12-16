@@ -1,5 +1,5 @@
 import express, { type Request, Response, NextFunction } from "express";
-import cors from "cors";
+import { apiOriginGuard } from "./api-origin";
 import compression from "compression";
 import { registerRoutes } from "./routes";
 import { serveStatic } from "./static";
@@ -15,22 +15,6 @@ declare module "http" {
     rawBody: unknown;
   }
 }
-
-const allowedOrigins = [
-  "capacitor://localhost",
-  "http://localhost",
-  "https://localhost",
-];
-
-const allowedOriginPatterns = [
-  /^https?:\/\/localhost(:\d+)?$/,
-  /^capacitor:\/\/localhost$/,
-  /\.replit\.app$/,
-  /\.replit\.dev$/,
-  /\.picard\.replit\.dev$/,
-  /^https?:\/\/(www\.)?leaflog\.org$/,
-  /^https:\/\/localhost$/,
-];
 
 // Compress only /api JSON responses. We deliberately do NOT compress Vite's dev
 // module output or the static client bundle here — Vite/the static layer handles
@@ -55,26 +39,7 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(
-  cors({
-    origin: (origin, callback) => {
-      if (!origin) {
-        callback(null, true);
-        return;
-      }
-      if (allowedOrigins.includes(origin)) {
-        callback(null, true);
-        return;
-      }
-      if (allowedOriginPatterns.some((pattern) => pattern.test(origin))) {
-        callback(null, true);
-        return;
-      }
-      callback(null, false);
-    },
-    credentials: true,
-  })
-);
+app.use("/api", apiOriginGuard());
 
 app.use(
   express.json({
@@ -113,16 +78,19 @@ app.use((req, res, next) => {
 
 (async () => {
   await runMigrations();
-  if (process.env.NODE_ENV !== "production" || process.env.SEED_DEMO_DATA === "true") {
+  if (process.env.NODE_ENV === "development") {
     await seedDatabase();
   }
   await registerRoutes(httpServer, app);
 
   app.use((err: any, _req: Request, res: Response, next: NextFunction) => {
     const status = err.status || err.statusCode || 500;
-    const message = err.message || "Internal Server Error";
-
-    console.error("Internal Server Error:", err);
+    const production = process.env.NODE_ENV === "production";
+    const message = production
+      ? (status >= 500 ? "Internal Server Error" : "Invalid request")
+      : err.message || "Internal Server Error";
+    // Database exceptions and parser errors can contain private request values.
+    console.error("Request failed:", production ? { status, name: err.name, code: err.code } : err);
 
     if (res.headersSent) {
       return next(err);

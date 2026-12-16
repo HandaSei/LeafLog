@@ -3,6 +3,7 @@ import session from "express-session";
 import pgSession from "connect-pg-simple";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
+import { kioskUser } from "./services/kiosk-data";
 import { storage } from "./storage";
 import { loginSchema, registerManagerSchema, accessCodeLoginSchema, forgotPasswordSchema, resetPasswordSchema, verifyEmailSchema, upgradeEmployeeSchema, type Account } from "@shared/schema";
 import { format } from "date-fns";
@@ -117,17 +118,28 @@ export function setupSession(app: any) {
   );
 }
 
-export function requireAuth(req: Request, res: Response, next: NextFunction) {
+// Only routes shared with the kiosk should accept its owner-backed session.
+export function requireSession(req: Request, res: Response, next: NextFunction) {
   if (!req.session.userId) {
     return res.status(401).json({ message: "Not authenticated" });
   }
   next();
 }
 
+export function requireAuth(req: Request, res: Response, next: NextFunction) {
+  if (req.session.steepinMode) {
+    return res.status(403).json({ message: "Manager access required." });
+  }
+  return requireSession(req, res, next);
+}
+
 export function requireRole(...roles: string[]) {
   return async (req: Request, res: Response, next: NextFunction) => {
     if (!req.session.userId) {
       return res.status(401).json({ message: "Not authenticated" });
+    }
+    if (req.session.steepinMode) {
+      return res.status(403).json({ message: "Manager access required." });
     }
 
     const account = await storage.getAccount(req.session.userId);
@@ -256,6 +268,9 @@ export function registerAuthRoutes(router: Router) {
     if (!account) {
       req.session.destroy(() => {});
       return res.json({ authenticated: false });
+    }
+    if (req.session.steepinMode) {
+      return res.json({ authenticated: true, user: kioskUser(account), employee: null, steepinMode: true });
     }
     const { password, ...safe } = account;
     let employee = null;
@@ -540,13 +555,17 @@ export function registerAuthRoutes(router: Router) {
     }
 
     const employee = await storage.getEmployee(ac.employeeId);
-    if (!employee) {
-      return res.status(404).json({ message: "Employee not found" });
+    if (!employee || employee.ownerAccountId !== ac.createdBy || employee.status !== "active" || employee.hiddenFromSteepin) {
+      return res.status(401).json({ message: "Invalid access code" });
     }
 
     let account = employee.accountId
       ? await storage.getAccount(employee.accountId)
       : null;
+
+    if (account && (account.role !== "employee" || account.employeeId !== employee.id)) {
+      return res.status(401).json({ message: "Invalid access code" });
+    }
 
     if (!account) {
       const hashedPassword = await bcrypt.hash(crypto.randomBytes(16).toString("hex"), 10);
@@ -556,7 +575,7 @@ export function registerAuthRoutes(router: Router) {
         role: "employee",
         employeeId: employee.id,
       });
-      await storage.updateEmployee(employee.id, { accountId: account.id } as any);
+      await storage.updateEmployee(employee.id, { accountId: account.id });
     }
 
     await storage.markAccessCodeUsed(ac.id);
@@ -594,8 +613,7 @@ export function registerAuthRoutes(router: Router) {
       }
     }
     await startAccountSession(req, account, { steepinMode: true });
-    const { password: _, ...safe } = account;
-    res.json({ user: safe });
+    res.json({ user: kioskUser(account) });
   });
 
   router.post("/api/auth/steepin-restore", kioskRateLimiter, async (req, res) => {
@@ -626,7 +644,8 @@ export function registerAuthRoutes(router: Router) {
       return res.status(401).json({ message: "Invalid manager credentials" });
     }
 
-    if (account.role !== "admin" && account.role !== "manager") {
+    if ((account.role !== "admin" && account.role !== "manager") ||
+        (req.session.steepinMode && req.session.userId !== account.id)) {
       return res.status(403).json({ message: "Only managers can exit SteepIn" });
     }
 
@@ -659,7 +678,7 @@ export function registerAuthRoutes(router: Router) {
     }
 
     const employee = await storage.getEmployee(Number(employeeId));
-    if (!employee) {
+    if (!employee || employee.ownerAccountId !== req.session.userId) {
       return res.status(404).json({ message: "Employee not found" });
     }
     if (employee.status !== "active" || employee.hiddenFromSteepin) {
@@ -679,12 +698,16 @@ export function registerAuthRoutes(router: Router) {
   });
 
   router.get("/api/access-codes/:employeeId", requireRole("admin", "manager"), async (req, res) => {
-    const codes = await storage.getAccessCodesByEmployee(Number(req.params.employeeId));
+    const employee = await storage.getEmployee(Number(req.params.employeeId));
+    if (!employee || employee.ownerAccountId !== req.session.userId) {
+      return res.status(404).json({ message: "Employee not found" });
+    }
+    const codes = await storage.getAccessCodesByEmployee(employee.id);
     res.json(codes);
   });
 
-  router.get("/api/kiosk/employees", async (req, res) => {
-    const ownerAccountId = req.session?.userId;
+  router.get("/api/kiosk/employees", requireSession, async (req, res) => {
+    const ownerAccountId = req.session.userId!;
     const emps = await storage.getEmployees(ownerAccountId);
     const safe = emps
       .filter((e) => e.status === "active" && !e.hiddenFromSteepin)
@@ -692,7 +715,7 @@ export function registerAuthRoutes(router: Router) {
     res.json(safe);
   });
 
-  router.post("/api/kiosk/action", async (req, res) => {
+  router.post("/api/kiosk/action", requireSession, async (req, res) => {
     const { employeeId, type } = req.body;
     if (!employeeId || !type) {
       return res.status(400).json({ message: "employeeId and type are required" });
@@ -702,7 +725,7 @@ export function registerAuthRoutes(router: Router) {
       return res.status(400).json({ message: "Invalid action type" });
     }
     const employee = await storage.getEmployee(Number(employeeId));
-    if (!employee) {
+    if (!employee || employee.ownerAccountId !== req.session.userId) {
       return res.status(404).json({ message: "Employee not found" });
     }
     if (employee.status !== "active" || employee.hiddenFromSteepin) {

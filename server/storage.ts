@@ -1,4 +1,5 @@
 import { eq, and, gt, desc, inArray, gte, lte, asc } from "drizzle-orm";
+import { randomInt } from "node:crypto";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import {
@@ -131,6 +132,8 @@ type AccountSummaryRow = Pick<
 >;
 type AccountInsertRow = typeof accounts.$inferInsert;
 type EmployeeWriteData = InsertEmployee & {
+  accountId?: number | null;
+  ownerAccountId?: number | null;
   subscriptionPendingSince?: Date | null;
   archivedAt?: Date | null;
   createdAt?: Date | null;
@@ -220,13 +223,13 @@ export interface IStorage {
 
   getShifts(ownerAccountId?: number): Promise<Shift[]>;
   getShiftsByDateRange(ownerAccountId: number | undefined, from: string, to: string): Promise<Shift[]>;
-  getShift(id: number): Promise<Shift | undefined>;
+  getShift(id: number, ownerAccountId: number): Promise<Shift | undefined>;
   getShiftsByEmployee(employeeId: number): Promise<Shift[]>;
   getShiftsByEmployeeAndDate(employeeId: number, date: string): Promise<Shift[]>;
   getShiftsByEmployeeAndDateRange(employeeId: number, from: string, to: string): Promise<Shift[]>;
   createShift(data: InsertShift): Promise<Shift>;
-  updateShift(id: number, data: Partial<InsertShift>): Promise<Shift | undefined>;
-  deleteShift(id: number): Promise<void>;
+  updateShift(id: number, data: Partial<InsertShift>, ownerAccountId: number): Promise<Shift | undefined>;
+  deleteShift(id: number, ownerAccountId: number): Promise<Shift | undefined>;
   updateShiftRolesForEmployee(employeeId: number, role: string, color: string): Promise<void>;
 
   getAccounts(): Promise<Account[]>;
@@ -262,9 +265,9 @@ export interface IStorage {
 
   getCustomRoles(ownerAccountId: number): Promise<CustomRole[]>;
   createCustomRole(ownerAccountId: number, name: string): Promise<CustomRole>;
-  updateCustomRole(id: number, name: string, color?: string): Promise<CustomRole | undefined>;
+  updateCustomRole(id: number, ownerAccountId: number, name: string, color?: string): Promise<CustomRole | undefined>;
   updateEmployeeColorsByRole(roleName: string, color: string, ownerAccountId: number): Promise<void>;
-  deleteCustomRole(id: number): Promise<void>;
+  deleteCustomRole(id: number, ownerAccountId: number): Promise<void>;
 
   getBreakPolicy(accountId: number): Promise<{ paidBreakMinutes: number | null; maxBreakMinutes: number | null }>;
   updateBreakPolicy(accountId: number, paidBreakMinutes: number | null, maxBreakMinutes: number | null): Promise<void>;
@@ -395,7 +398,7 @@ export class DatabaseStorage implements IStorage {
   }
 
   async createEmployee(data: EmployeeWriteData): Promise<Employee> {
-    const accessCode = data.accessCode || Math.floor(1000 + Math.random() * 9000).toString();
+    const accessCode = data.accessCode || randomInt(1000, 10000).toString();
     const [emp] = await db.insert(employees).values({ ...data, accessCode }).returning();
     return emp;
   }
@@ -452,8 +455,13 @@ export class DatabaseStorage implements IStorage {
     ).orderBy(asc(shifts.date), asc(shifts.startTime));
   }
 
-  async getShift(id: number): Promise<Shift | undefined> {
-    const [shift] = await db.select().from(shifts).where(eq(shifts.id, id));
+  private ownedShift(id: number, ownerAccountId: number) {
+    const roster = db.select({ id: employees.id }).from(employees).where(eq(employees.ownerAccountId, ownerAccountId));
+    return and(eq(shifts.id, id), inArray(shifts.employeeId, roster));
+  }
+
+  async getShift(id: number, ownerAccountId: number): Promise<Shift | undefined> {
+    const [shift] = await db.select().from(shifts).where(this.ownedShift(id, ownerAccountId));
     return shift;
   }
 
@@ -492,13 +500,14 @@ export class DatabaseStorage implements IStorage {
     return shift;
   }
 
-  async updateShift(id: number, data: Partial<InsertShift>): Promise<Shift | undefined> {
-    const [shift] = await db.update(shifts).set(data).where(eq(shifts.id, id)).returning();
+  async updateShift(id: number, data: Partial<InsertShift>, ownerAccountId: number): Promise<Shift | undefined> {
+    const [shift] = await db.update(shifts).set(data).where(this.ownedShift(id, ownerAccountId)).returning();
     return shift;
   }
 
-  async deleteShift(id: number): Promise<void> {
-    await db.delete(shifts).where(eq(shifts.id, id));
+  async deleteShift(id: number, ownerAccountId: number): Promise<Shift | undefined> {
+    const [shift] = await db.delete(shifts).where(this.ownedShift(id, ownerAccountId)).returning();
+    return shift;
   }
 
   async getAccounts(): Promise<Account[]> {
@@ -842,16 +851,16 @@ export class DatabaseStorage implements IStorage {
     return res.rows[0];
   }
 
-  async updateCustomRole(id: number, name: string, color?: string): Promise<CustomRole | undefined> {
+  async updateCustomRole(id: number, ownerAccountId: number, name: string, color?: string): Promise<CustomRole | undefined> {
     const res = await pool.query(
-      "UPDATE custom_roles SET name = $1, color = $2 WHERE id = $3 RETURNING *",
-      [name, color || "#8B9E8B", id]
+      "UPDATE custom_roles SET name = $1, color = $2 WHERE id = $3 AND owner_account_id = $4 RETURNING *",
+      [name, color || "#8B9E8B", id, ownerAccountId]
     );
     return res.rows[0];
   }
 
-  async deleteCustomRole(id: number): Promise<void> {
-    await db.delete(customRoles).where(eq(customRoles.id, id));
+  async deleteCustomRole(id: number, ownerAccountId: number): Promise<void> {
+    await db.delete(customRoles).where(and(eq(customRoles.id, id), eq(customRoles.ownerAccountId, ownerAccountId)));
   }
 
   async getBreakPolicy(accountId: number): Promise<{ paidBreakMinutes: number | null; maxBreakMinutes: number | null }> {

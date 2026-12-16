@@ -170,6 +170,8 @@ export const insertEmployeeSchema = createInsertSchema(employees, {
   department: z.string().optional(),
   accessCode: z.string().min(4, "Passcode must be 4–6 digits").max(6, "Passcode must be 4–6 digits").regex(/^[0-9]+$/, "Passcode must be numeric").optional(),
 }).omit({
+  accountId: true,
+  ownerAccountId: true,
   schedulePosition: true,
   subscriptionPendingSince: true,
   archivedAt: true,

@@ -1,11 +1,12 @@
 import { Resend } from "resend";
+import { randomInt } from "node:crypto";
 
 const resend = new Resend(process.env.RESEND_API_KEY);
 
 const FROM_EMAIL = "LeafLog <noreply@leaflog.org>";
 
 function generateCode(): string {
-  return Math.floor(100000 + Math.random() * 900000).toString();
+  return randomInt(100000, 1000000).toString();
 }
 
 function emailTemplate(title: string, code: string, message: string): string {
