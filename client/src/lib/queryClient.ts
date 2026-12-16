@@ -17,25 +17,21 @@ function emitAuthError() {
   authErrorHandlers.forEach(handler => handler());
 }
 
-async function throwIfResNotOk(res: Response) {
+async function throwIfResNotOk(res: Response, path?: string) {
   if (!res.ok) {
-    // Detect 401 Unauthorized - session expired
-    if (res.status === 401) {
-      emitAuthError();
-    }
     const text = (await res.text()) || res.statusText;
     const contentType = res.headers.get("content-type") || "";
-
+    let parsed: { code?: string; message?: string } | undefined;
     if (contentType.includes("application/json")) {
-      try {
-        const parsed = JSON.parse(text);
-        throw new Error(parsed?.message ? `${res.status}: ${parsed.message}` : `${res.status}: ${text}`);
-      } catch (error) {
-        if (error instanceof Error && error.message.startsWith(`${res.status}:`)) {
-          throw error;
-        }
-      }
+      try { parsed = JSON.parse(text); } catch { /* Use the original response below. */ }
     }
+    if (res.status === 401) {
+      // PIN rejection is not a session failure, including on older servers.
+      const wrongPin = path === "/api/steepin/action" &&
+        (parsed?.code === "INVALID_PIN" || parsed?.message === "Invalid passcode");
+      if (!wrongPin) emitAuthError();
+    }
+    if (parsed?.message) throw new Error(`${res.status}: ${parsed.message}`);
 
     if (/^\s*<!doctype html/i.test(text) || /^\s*<html/i.test(text)) {
       throw new Error(`${res.status}: Server route not found for ${res.url}. Please check the API URL/deployment.`);
@@ -57,7 +53,7 @@ export async function apiRequest(
     credentials: "include",
   });
 
-  await throwIfResNotOk(res);
+  await throwIfResNotOk(res, url);
   return res;
 }
 

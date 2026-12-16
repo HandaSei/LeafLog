@@ -22,6 +22,8 @@ declare module "express-session" {
     role: string;
     employeeId: number | null;
     steepinMode: boolean;
+    kioskDeviceId?: string;
+    offlineProtected?: boolean;
   }
 }
 
@@ -64,13 +66,17 @@ function saveSession(req: Request): Promise<void> {
   });
 }
 
-async function startAccountSession(req: Request, account: Account, options?: { steepinMode?: boolean }) {
+async function startAccountSession(req: Request, account: Account, options?: { steepinMode?: boolean; deviceId?: string }) {
   const steepinMode = options?.steepinMode ?? false;
   await regenerateSession(req);
   req.session.userId = account.id;
   req.session.role = account.role;
   req.session.employeeId = account.employeeId ?? null;
   req.session.steepinMode = steepinMode;
+  if (steepinMode && options?.deviceId && typeof options.deviceId === "string") {
+    req.session.kioskDeviceId = options.deviceId;
+    req.session.offlineProtected = !!(await storage.getKioskDeviceStatus(account.id, options.deviceId))?.offlineProtected;
+  }
   setSessionLifetime(req, steepinMode ? STEEPIN_SESSION_MAX_AGE_MS : STANDARD_SESSION_MAX_AGE_MS);
   await saveSession(req);
 }
@@ -612,7 +618,7 @@ export function registerAuthRoutes(router: Router) {
         throw err;
       }
     }
-    await startAccountSession(req, account, { steepinMode: true });
+    await startAccountSession(req, account, { steepinMode: true, deviceId });
     res.json({ user: kioskUser(account) });
   });
 
@@ -629,7 +635,7 @@ export function registerAuthRoutes(router: Router) {
     if (!account || (account.role !== "admin" && account.role !== "manager")) {
       return res.status(403).json({ message: "Owner account not eligible for SteepIn" });
     }
-    await startAccountSession(req, account, { steepinMode: true });
+    await startAccountSession(req, account, { steepinMode: true, deviceId });
     res.json({ success: true });
   });
 

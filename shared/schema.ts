@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgTable, text, integer, date, time, timestamp, boolean, numeric } from "drizzle-orm/pg-core";
+import { pgTable, text, integer, date, time, timestamp, boolean, numeric, primaryKey } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 import type { SubscriptionStatus, SubscriptionTierId } from "./subscription";
@@ -275,10 +275,19 @@ export const kioskDevices = pgTable("kiosk_devices", {
   deviceId: text("device_id").notNull(),
   deviceName: text("device_name").notNull().default("Unknown Device"),
   isLocked: boolean("is_locked").notNull().default(false),
+  offlineProtected: boolean("offline_protected").notNull().default(false),
   lastSeen: timestamp("last_seen").defaultNow(),
 });
 
-export type KioskDevice = typeof kioskDevices.$inferSelect;
+export type KioskDevice = Omit<typeof kioskDevices.$inferSelect, "offlineProtected">;
+
+export const kioskActionReceipts = pgTable("kiosk_action_receipts", {
+  ownerAccountId: integer("owner_account_id").notNull(),
+  actionId: text("action_id").notNull(),
+  employeeId: integer("employee_id").notNull(),
+  actionType: text("action_type").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, table => [primaryKey({ columns: [table.ownerAccountId, table.actionId] })]);
 
 export const timesheetBackups = pgTable("timesheet_backups", {
   id: integer("id").primaryKey().generatedAlwaysAsIdentity(),

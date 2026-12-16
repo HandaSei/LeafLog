@@ -5,7 +5,7 @@ import { format, parseISO, subDays } from "date-fns";
 import { adminGiftSubscriptionSchema, breakPolicySchema, clockRoundingSettingsSchema, notificationSettingsSchema, steepInThemePatchSchema, type Account } from "@shared/schema";
 import { computeEffectiveSubscription } from "@shared/subscription";
 import { requireAuth, requireRole, requireSession } from "../auth";
-import { kioskRoster, kioskUser } from "../services/kiosk-data";
+import { kioskRoster, kioskUser, protectedRosterOwner } from "../services/kiosk-data";
 import { pool, storage } from "../storage";
 import { DATE_ONLY_RE, type RecentEntryRow } from "./utils";
 import { addManagerSSEClient, removeManagerSSEClient } from "../sse";
@@ -505,7 +505,7 @@ export function registerManagementRoutes(router: Router) {
     const isSteepIn = isSteepInSession;
     const employeesForResponse = await sanitizeEmployeesForRinseBreakPolicy(accountId, employees);
     const steepinEmployees = isSteepIn
-      ? kioskRoster(employeesForResponse)
+      ? kioskRoster(employeesForResponse, await protectedRosterOwner(req, storage))
       : employeesForResponse;
     const response: any = {
       auth: {
@@ -649,6 +649,12 @@ export function registerManagementRoutes(router: Router) {
     const ownerAccountId = req.session.userId!;
     try {
       const device = await registerKioskDeviceForSubscription(ownerAccountId, deviceId, name);
+      if (req.session.steepinMode && !req.session.kioskDeviceId) {
+        req.session.kioskDeviceId = deviceId;
+        if ((await storage.getKioskDeviceStatus(ownerAccountId, deviceId))?.offlineProtected) {
+          req.session.offlineProtected = true;
+        }
+      }
       return res.json(device);
     } catch (err) {
       if (err instanceof RinseFeatureLimitError) {

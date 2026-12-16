@@ -155,16 +155,24 @@ async function run() {
 
     console.log("\nTest 1: cross-midnight session must complete with no 409 conflicts");
     for (const step of steps) {
-      const res = await postAction({
+      const action = {
+        actionId: randomBytes(16).toString("hex"),
+        ownerId: testAccountId,
         employeeId,
         type: step.type,
         passcode: "9999",
         offlineTimestamp: step.ts,
-      });
+      };
+      const res = await postAction(action);
       if (res.status === 409) {
         fail(`${step.label} returned 409 (cross-midnight bug): ${JSON.stringify(res.body)}`);
-      } else if (res.status >= 200 && res.status < 300) {
-        pass(`${step.label} returned ${res.status}`);
+      } else if (res.status === 201) {
+        const replay = await postAction(action);
+        if (replay.status === 200 && replay.body?.alreadyRecorded === true) {
+          pass(`${step.label} recorded once and acknowledged on retry`);
+        } else {
+          fail(`${step.label} was not recognized on retry (${replay.status})`);
+        }
       } else {
         fail(`${step.label} returned ${res.status}: ${JSON.stringify(res.body)}`);
       }
@@ -176,6 +184,7 @@ async function run() {
        WHERE employee_id = $1 ORDER BY timestamp ASC`,
       [employeeId]
     );
+    if (sessionRows.rows.length !== steps.length) fail("Retries should not create extra entries");
     const clockOut = sessionRows.rows.find((r) => r.type === "clock-out");
     if (!clockOut) {
       fail("No clock-out entry was created");
@@ -453,7 +462,10 @@ async function runNonUtcScenario({ accountId }) {
         await fetch(`${BASE_URL}/api/auth/logout`, { method: "POST", headers: { Cookie: sessionCookie } })
           .catch(() => console.warn("Test session logout failed"));
       }
-      if (testAccountId) await pool.query("DELETE FROM accounts WHERE id = $1", [testAccountId]);
+      if (testAccountId) {
+        await pool.query("DELETE FROM kiosk_action_receipts WHERE owner_account_id = $1", [testAccountId]);
+        await pool.query("DELETE FROM accounts WHERE id = $1", [testAccountId]);
+      }
     } finally {
       await pool.end();
     }

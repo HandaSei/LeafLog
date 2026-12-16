@@ -12,7 +12,7 @@
     "bump-sw": "node scripts/bump-sw-version.js",
     "start": "node scripts/run-env.mjs production node dist/index.cjs",
     "check": "tsc",
-    "test:access": "tsx --test tests/access-boundaries.test.ts",
+    "test:access": "tsx --test tests/access-boundaries.test.ts tests/kiosk-offline.test.ts",
     "test:timesheet-engine": "tsx tests/timesheet-session-engine.test.ts",
     "test:dashboard-clock": "tsx tests/dashboard-clock-status.test.ts",
     "test:clock-rounding": "tsx --test tests/clock-rounding.test.ts",

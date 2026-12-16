@@ -1,10 +1,10 @@
 import { createContext, useContext, useCallback, useState, useEffect, useRef } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient, onAuthError } from "@/lib/queryClient";
-import { isActiveUnarchivedEmployee } from "@/lib/employees";
 import { API_BASE_URL } from "@/lib/api-base";
 import { cacheSteepInTheme, steepInThemeKey } from "@/lib/steepin-theme";
 import { getDeviceName, getOrCreateDeviceId } from "@/lib/device";
+import { offlineProtocol } from "@/lib/kiosk-vault";
 import type { PaidTrialTierId } from "@shared/subscription";
 const AUTH_CACHE_KEY = "leaflog_auth_state";
 const BOOTSTRAP_TIMEOUT_MS = 5000; // 5 second timeout for bootstrap
@@ -98,13 +98,16 @@ async function attemptSteepinRestore(): Promise<boolean> {
   }
 }
 
-async function fetchBootstrapWithTimeout(retryCount = 0, timeoutMs = BOOTSTRAP_TIMEOUT_MS): Promise<AuthState | null> {
+async function fetchBootstrapWithTimeout(retryCount = 0, timeoutMs = BOOTSTRAP_TIMEOUT_MS, kioskLogin = false): Promise<AuthState | null> {
   // Prevent infinite retry loops (max 2 attempts)
   if (retryCount >= 2) {
     console.warn('[Auth] Max bootstrap retries reached, using cached auth');
     return readCachedAuth() ?? null;
   }
 
+  const cached = readCachedAuth();
+  const kioskRoute = window.location.pathname.toLowerCase() === "/steepin";
+  const protocol = kioskLogin || cached?.steepinMode || kioskRoute || !cached ? await offlineProtocol() : undefined;
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   
@@ -114,6 +117,7 @@ async function fetchBootstrapWithTimeout(retryCount = 0, timeoutMs = BOOTSTRAP_T
       dashboardToday: dashboardDates.today,
       dashboardYesterday: dashboardDates.yesterday,
     });
+    if (protocol) params.set("offline", protocol);
     const res = await fetch(`${API_BASE_URL}/api/bootstrap?${params.toString()}`, {
       credentials: "include",
       signal: controller.signal
@@ -133,15 +137,15 @@ async function fetchBootstrapWithTimeout(retryCount = 0, timeoutMs = BOOTSTRAP_T
         const restored = await attemptSteepinRestore();
         if (restored) {
           // Retry with incremented counter to prevent infinite loop
-          return fetchBootstrapWithTimeout(retryCount + 1);
+          return fetchBootstrapWithTimeout(retryCount + 1, timeoutMs, true);
         }
       }
     }
 
-    if (data.employees !== undefined) {
+    if (data.employees !== undefined && data.auth?.steepinMode) {
+      queryClient.setQueryData(["/api/steepin/employees", data.auth.user.id], data.employees);
+    } else if (data.employees !== undefined) {
       queryClient.setQueryData(["/api/employees"], data.employees);
-      const activeEmps = data.employees.filter(isActiveUnarchivedEmployee);
-      queryClient.setQueryData(["/api/steepin/employees"], activeEmps);
     }
     if (data.roles !== undefined) {
       queryClient.setQueryData(["/api/roles"], data.roles);
@@ -192,7 +196,7 @@ async function fetchBootstrapWithTimeout(retryCount = 0, timeoutMs = BOOTSTRAP_T
     }
     saveCachedAuth(auth);
     if (auth && !auth.steepinMode) {
-      try { localStorage.removeItem("leaflog_steepin_auth"); } catch {}
+      clearLegacyRoster();
     }
     return auth;
   } catch (err) {
@@ -201,6 +205,15 @@ async function fetchBootstrapWithTimeout(retryCount = 0, timeoutMs = BOOTSTRAP_T
     const cached = readCachedAuth();
     return cached ?? null;
   }
+}
+
+// A legacy roster can lack an account ID. It must not outlive a sign-out.
+// Pending clock actions are separate and must survive an account switch.
+function clearLegacyRoster() {
+  try {
+    localStorage.removeItem("leaflog_steepin_auth");
+    localStorage.removeItem("leaflog_steepin_employees");
+  } catch {}
 }
 
 interface AuthUser {
@@ -327,7 +340,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (authState?.authenticated) {
         console.warn('[Auth] Session expired, forcing logout');
         saveCachedAuth(null);
-        try { localStorage.removeItem("leaflog_steepin_auth"); } catch {}
+        clearLegacyRoster();
         queryClient.clear();
         setAuthState(null);
         setIsInitialVerificationComplete(true);
@@ -403,7 +416,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     },
     onSuccess: async () => {
       saveCachedAuth(null);
-      const freshAuth = await fetchBootstrapWithTimeout();
+      const freshAuth = await fetchBootstrapWithTimeout(0, BOOTSTRAP_TIMEOUT_MS, true);
       setAuthState(freshAuth);
     },
   });
@@ -476,7 +489,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     },
     onSuccess: () => {
       saveCachedAuth(null);
-      try { localStorage.removeItem("leaflog_steepin_auth"); } catch {}
+      clearLegacyRoster();
       queryClient.clear();
       setAuthState(null);
     },
@@ -492,7 +505,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     },
     onSuccess: () => {
       saveCachedAuth(null);
-      try { localStorage.removeItem("leaflog_steepin_auth"); } catch {}
+      clearLegacyRoster();
       queryClient.clear();
       setAuthState(null);
     },

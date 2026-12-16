@@ -14,7 +14,7 @@ import {
 import { getOpenSessionDateFromEntries } from "@shared/timekeeping";
 import { sameOrder, type ScheduleOrderChange } from "@shared/schedule-order";
 
-type KioskDeviceStatus = Pick<KioskDevice, "isLocked"> & Pick<Account,
+type KioskDeviceStatus = Pick<typeof kioskDevices.$inferSelect, "isLocked" | "offlineProtected"> & Pick<Account,
   "steepinThemeMode" | "steepinDayTheme" | "steepinNightTheme" | "steepinDayStartHour" | "steepinNightStartHour"
 >;
 
@@ -318,6 +318,15 @@ export interface IStorage {
 }
 
 export class DatabaseStorage implements IStorage {
+  // A retriable clock action uses one connection for its receipt, entries and alerts.
+  readonly connection: pg.Pool | pg.PoolClient;
+  private readonly clockDb: Omit<typeof db, "$client">;
+
+  constructor(client?: pg.PoolClient) {
+    this.connection = client ?? pool;
+    this.clockDb = client ? drizzle(client) : db;
+  }
+
   async getEmployees(ownerAccountId?: number): Promise<Employee[]> {
     if (ownerAccountId) {
       const result = await pool.query(
@@ -470,13 +479,13 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getShiftsByEmployeeAndDate(employeeId: number, date: string): Promise<Shift[]> {
-    return db.select().from(shifts).where(
+    return this.clockDb.select().from(shifts).where(
       and(eq(shifts.employeeId, employeeId), eq(shifts.date, date))
     );
   }
 
   async getShiftsByEmployeeAndDateRange(employeeId: number, from: string, to: string): Promise<Shift[]> {
-    return db.select().from(shifts).where(
+    return this.clockDb.select().from(shifts).where(
       and(eq(shifts.employeeId, employeeId), gte(shifts.date, from), lte(shifts.date, to))
     ).orderBy(asc(shifts.date), asc(shifts.startTime));
   }
@@ -515,7 +524,7 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getAccount(id: number): Promise<Account | undefined> {
-    const [acc] = await db.select().from(accounts).where(eq(accounts.id, id));
+    const [acc] = await this.clockDb.select().from(accounts).where(eq(accounts.id, id));
     return acc;
   }
 
@@ -575,7 +584,7 @@ export class DatabaseStorage implements IStorage {
   }
 
   async createTimeEntry(employeeId: number, type: string, date: string, notes?: string | null): Promise<TimeEntry> {
-    const [entry] = await db.insert(timeEntries).values({
+    const [entry] = await this.clockDb.insert(timeEntries).values({
       employeeId,
       type,
       date,
@@ -587,7 +596,7 @@ export class DatabaseStorage implements IStorage {
   }
 
   async createTimeEntryManual(employeeId: number, type: string, date: string, timestamp: Date, role?: string | null, notes?: string | null, isUnpaid?: boolean, source?: string): Promise<TimeEntry> {
-    const [entry] = await db.insert(timeEntries).values({
+    const [entry] = await this.clockDb.insert(timeEntries).values({
       employeeId,
       type,
       date,
@@ -614,7 +623,7 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getTimeEntriesByEmployeeAndDate(employeeId: number, date: string): Promise<TimeEntry[]> {
-    const result = await pool.query<TimeEntryRow>(
+    const result = await this.connection.query<TimeEntryRow>(
       "SELECT id, employee_id, type, timestamp, entry_date::text, role, notes, is_unpaid, source FROM time_entries WHERE employee_id = $1 AND entry_date = $2 ORDER BY timestamp",
       [employeeId, date]
     );
@@ -689,7 +698,7 @@ export class DatabaseStorage implements IStorage {
     // slowed the kiosk on rosters of ~13+ employees. Auto-close handles the
     // long-stuck-session case at session creation time, so this window only
     // needs to cover normal overnight shifts.
-    const result = await pool.query<OpenSessionEntryProbeRow>(
+    const result = await this.connection.query<OpenSessionEntryProbeRow>(
       `SELECT type, entry_date::text as date, timestamp
        FROM time_entries
        WHERE employee_id = $1
@@ -770,7 +779,7 @@ export class DatabaseStorage implements IStorage {
   }
 
   async deleteTimeEntry(id: number): Promise<void> {
-    await db.delete(timeEntries).where(eq(timeEntries.id, id));
+    await this.clockDb.delete(timeEntries).where(eq(timeEntries.id, id));
   }
 
   async deleteTimeEntryForOwner(id: number, ownerAccountId: number): Promise<TimeEntry | undefined> {
@@ -1012,7 +1021,7 @@ export class DatabaseStorage implements IStorage {
   }
 
   async createNotification(data: { accountId: number; type: string; title: string; message: string; data?: string }): Promise<Notification> {
-    const res = await pool.query(
+    const res = await this.connection.query(
       `INSERT INTO notifications (account_id, type, title, message, data)
        VALUES ($1, $2, $3, $4, $5) RETURNING *`,
       [data.accountId, data.type, data.title, data.message, data.data || null]
@@ -1046,7 +1055,7 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getNotificationSettings(accountId: number): Promise<{ notifyLate: boolean; notifyEarlyClockOut: boolean; notifyNotes: boolean; notifyApprovals: boolean; lateThresholdMinutes: number; earlyClockOutThresholdMinutes: number; timezone: string }> {
-    const res = await pool.query(
+    const res = await this.connection.query(
       "SELECT notify_late, notify_early_clock_out, notify_notes, notify_approvals, late_threshold_minutes, early_clock_out_threshold_minutes, timezone FROM accounts WHERE id = $1",
       [accountId]
     );
@@ -1080,7 +1089,7 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getLastClockOutForEmployee(employeeId: number): Promise<TimeEntry | null> {
-    const res = await pool.query<TimeEntryRow>(
+    const res = await this.connection.query<TimeEntryRow>(
       "SELECT id, employee_id, type, timestamp, entry_date::text, role, notes, is_unpaid, source FROM time_entries WHERE employee_id = $1 AND type = 'clock-out' ORDER BY timestamp DESC LIMIT 1",
       [employeeId]
     );
@@ -1214,6 +1223,7 @@ export class DatabaseStorage implements IStorage {
   async getKioskDeviceStatus(ownerAccountId: number, deviceId: string): Promise<KioskDeviceStatus | null> {
     const [status] = await db.select({
       isLocked: kioskDevices.isLocked,
+      offlineProtected: kioskDevices.offlineProtected,
       steepinThemeMode: accounts.steepinThemeMode,
       steepinDayTheme: accounts.steepinDayTheme,
       steepinNightTheme: accounts.steepinNightTheme,

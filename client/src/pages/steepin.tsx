@@ -6,7 +6,10 @@ import { useRefreshOnVisibility, type VisibilityRefreshReason } from "@/hooks/us
 import { useEntriesSync } from "@/hooks/use-entries-sync";
 import { useLocation } from "wouter";
 import { format } from "date-fns";
-import type { Employee, TimeEntry } from "@shared/schema";
+import type { TimeEntry } from "@shared/schema";
+import type { KioskEmployee as Employee } from "@shared/kiosk-offline";
+import { offlineProtocol } from "@/lib/kiosk-vault";
+import { cachedRoster, prepareRoster, verifyOffline } from "@/lib/kiosk-roster";
 import { useAuth } from "@/lib/auth";
 import { getDeviceName, getOrCreateDeviceId } from "@/lib/device";
 import { isActiveUnarchivedEmployee } from "@/lib/employees";
@@ -14,7 +17,8 @@ import {
   addToQueue,
   shouldQueueAction,
   processQueue,
-  getQueue,
+  pendingActions,
+  removeCachedNotes,
   cacheEntries,
   getCachedEntries,
 } from "@/lib/offline-queue";
@@ -34,20 +38,6 @@ import {
   LogIn, LogOut, Coffee, ArrowLeft, Search, Timer, WifiOff, CloudUpload, RefreshCw, ChevronRight, Leaf,
 } from "lucide-react";
 
-const STEEPIN_CACHE_KEY = "leaflog_steepin_employees";
-const STEEPIN_AUTH_CACHE_KEY = "leaflog_steepin_auth";
-
-// Pre-seed query cache from localStorage synchronously at module load.
-// Return visits show employees with zero wait — no skeleton needed.
-try {
-  const raw = localStorage.getItem(STEEPIN_CACHE_KEY);
-  if (raw) {
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      queryClient.setQueryData(["/api/steepin/employees"], parsed);
-    }
-  }
-} catch {}
 
 
 // Performance Optimization: Memoized Background
@@ -153,7 +143,7 @@ export default function SteepInPage() {
     queryKey: ["/api/auth/me"],
     queryFn: getQueryFn({ on401: "returnNull" }),
   });
-  const { exitSteepIn, isSteepIn } = useAuth();
+  const { exitSteepIn, isSteepIn, user } = useAuth();
   const [, setLocation] = useLocation();
   const [selectedEmployee, setSelectedEmployee] = useState<Employee | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -241,19 +231,20 @@ export default function SteepInPage() {
   const font = classic ? "font-sans" : "font-serif";
   const t = steepInPalettes[mode];
 
-  const user = authState?.user;
+  const ownerId = user?.id ?? authState?.user?.id;
   const isActive = isSteepIn || (!!authState?.authenticated && !!authState?.steepinMode);
 
   const { data: employees, isLoading: empsLoading } = useQuery<Employee[]>({
-    queryKey: ["/api/steepin/employees"],
+    queryKey: ["/api/steepin/employees", ownerId],
     queryFn: async () => {
-      const res = await apiRequest("GET", "/api/steepin/employees");
+      const res = await apiRequest("GET", "/api/steepin/employees?offline=" + await offlineProtocol());
       if (!res.ok) throw new Error("Failed to fetch employees");
       const data = await res.json();
       return Array.isArray(data) ? data : [];
     },
-    enabled: isActive,
-    initialData: authState?.employees,
+    enabled: isActive && !!ownerId,
+    initialData: () => ownerId ? cachedRoster(ownerId) : undefined,
+    initialDataUpdatedAt: 0,
     staleTime: 300000,
   });
 
@@ -294,23 +285,25 @@ export default function SteepInPage() {
     enabled: isActive,
   });
 
-  // Persist fresh employees to localStorage so next visit is instant
-  useEffect(() => {
-    if (employees && Array.isArray(employees) && employees.length > 0) {
-      try {
-        localStorage.setItem(STEEPIN_CACHE_KEY, JSON.stringify(employees));
-      } catch {}
-    }
-  }, [employees]);
+  const employeeIds = useMemo(() => employees?.map(e => e.id) ?? [], [employees]);
+  const [isOnline, setIsOnline] = useState(navigator.onLine);
+  const [pendingCount, setPendingCount] = useState(() => ownerId ? pendingActions(ownerId, employeeIds) : 0);
 
-  // Persist auth state so offline reloads keep SteepIn mode active
   useEffect(() => {
-    if (authState?.authenticated && authState?.steepinMode) {
+    if (!isActive || !ownerId || !employees) return;
+    const controller = new AbortController();
+    let retry: ReturnType<typeof setTimeout>;
+    const prepare = async () => {
+      try { removeCachedNotes(); } catch { /* Don't block the offline roster on an old entries cache. */ }
       try {
-        localStorage.setItem(STEEPIN_AUTH_CACHE_KEY, JSON.stringify(authState));
-      } catch {}
-    }
-  }, [authState]);
+        await prepareRoster(ownerId, employees, controller.signal);
+      } catch {
+        if (!controller.signal.aborted && navigator.onLine) retry = setTimeout(prepare, 30000);
+      }
+    };
+    void prepare();
+    return () => { controller.abort(); clearTimeout(retry); };
+  }, [isActive, ownerId, employees, isOnline]);
 
   useEffect(() => {
     if (selectedEmployee) {
@@ -318,8 +311,7 @@ export default function SteepInPage() {
     }
   }, [selectedEmployee, entries]);
 
-  const [isOnline, setIsOnline] = useState(navigator.onLine);
-  const [pendingCount, setPendingCount] = useState(() => getQueue().length);
+
   const [manualEntriesRefreshPending, setManualEntriesRefreshPending] = useState(false);
 
   useEffect(() => {
@@ -436,13 +428,12 @@ export default function SteepInPage() {
   });
 
   useEffect(() => {
-    if (!isActive || !isOnline) return;
-    const queue = getQueue();
-    if (queue.length === 0) return;
-
+    if (!isActive || !ownerId || !employees) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
     const syncActions = async () => {
       let conflictCount = 0;
-      const count = await processQueue((action, success, errorMessage) => {
+      const count = await processQueue(ownerId, employeeIds, (_action, success, errorMessage) => {
         if (!success && errorMessage) {
           conflictCount++;
           toast({
@@ -451,8 +442,11 @@ export default function SteepInPage() {
             variant: "destructive",
           });
         }
-      });
-      setPendingCount(getQueue().length);
+      }).catch(() => 0);
+      if (cancelled) return;
+      const pending = pendingActions(ownerId, employeeIds);
+      setPendingCount(pending);
+      if (pending && isOnline) timer = setTimeout(syncActions, 30000);
       if (count > 0 && conflictCount === 0) {
         toast({
           title: "Synced",
@@ -460,8 +454,9 @@ export default function SteepInPage() {
         });
       }
     };
-    syncActions();
-  }, [isActive, isOnline]);
+    void syncActions();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [isActive, isOnline, ownerId, employeeIds, pendingCount]);
 
   useEffect(() => {
     if (!authLoading && !isActive) {
@@ -527,7 +522,7 @@ export default function SteepInPage() {
   }, [employees, isActive, isOnline]);
 
   useEffect(() => {
-    if (!isActive) return;
+    if (!isActive || !isOnline || !ownerId) return;
 
     const deviceId = getOrCreateDeviceId();
     const deviceName = getDeviceName();
@@ -606,32 +601,39 @@ export default function SteepInPage() {
       document.removeEventListener("visibilitychange", onVisibilityChange);
       stopPolling();
     };
-  }, [isActive]);
+  }, [isActive, isOnline, ownerId]);
 
   const actionMutation = useMutation({
+    networkMode: "always",
+    gcTime: 0,
     mutationFn: async ({ employeeId, type, passcode, notes, reClockAction, skipReClockCheck }: { employeeId: number; type: ActionType; passcode: string; notes?: string; reClockAction?: string; skipReClockCheck?: boolean }) => {
+      if (!ownerId) throw new Error("Cannot identify the business for this punch.");
+      const actionId = crypto.randomUUID?.() ?? Date.now() + "-" + Math.random().toString(36).slice(2);
+      const now = new Date();
       try {
-        const res = await apiRequest("POST", "/api/steepin/action", { employeeId, type, passcode, notes: notes || undefined, reClockAction, skipReClockCheck });
+        if (!navigator.onLine) throw new Error("Network offline");
+        const res = await apiRequest("POST", "/api/steepin/action", { ownerId, actionId, employeeId, type, passcode, notes: notes || undefined, reClockAction, skipReClockCheck });
+        // A dropped connection while reading the reply must retry the same ID.
+        const result = await res.json();
         lastMutationTsRef.current = Date.now();
-        return res.json();
+        return result;
       } catch (error) {
         if (!shouldQueueAction(error)) throw error;
 
         const emp = employees?.find((e) => e.id === employeeId);
-        if (!emp || emp.accessCode !== passcode) {
+        if (!emp || !await verifyOffline(ownerId, emp, passcode)) {
           throw new Error("Invalid passcode");
         }
 
-        const now = new Date();
-        addToQueue({
+        await addToQueue(ownerId, {
+          id: actionId,
           employeeId,
           type,
           passcode,
           notes: notes || undefined,
           timestamp: now.toISOString(),
           date: now.toISOString().split("T")[0],
-        });
-        // Note: optimistic entry already appended in onMutate — do NOT add it again here.
+        }, !!emp.pinVersion);
 
         setPendingCount((c) => c + 1);
         return { _queued: true, type };
@@ -659,7 +661,7 @@ export default function SteepInPage() {
           timestamp: now,
           date: now.toISOString().split("T")[0],
           role: null,
-          notes: variables.notes ?? null,
+          notes: null,
           source: "employee",
           isUnpaid: false,
         };
@@ -672,6 +674,15 @@ export default function SteepInPage() {
     },
     onSuccess: (data, variables, context) => {
       const key = context?.queryKey ?? ["/api/steepin/entries", variables.employeeId.toString()];
+
+      if (data.alreadyRecorded) {
+        void queryClient.invalidateQueries({ queryKey: key });
+        setPasscode("");
+        setPasscodeDialogOpen(false);
+        setPendingAction(null);
+        setNoteText("");
+        return;
+      }
 
       if (data._queued) {
         const labels: Record<ActionType, string> = {
@@ -740,7 +751,7 @@ export default function SteepInPage() {
           timestamp: data.timestamp ? new Date(data.timestamp) : new Date(),
           date: data.date ?? new Date().toISOString().split("T")[0],
           role: data.role ?? null,
-          notes: data.notes ?? variables.notes ?? null,
+          notes: null,
           source: data.source ?? "employee",
           isUnpaid: data.isUnpaid ?? false,
         };
@@ -781,8 +792,8 @@ export default function SteepInPage() {
     },
     onError: (err: any, variables, context) => {
       // Roll back the optimistic entry first so the UI never lies on failure.
-      if (context?.prevEntries !== undefined && context?.queryKey) {
-        queryClient.setQueryData(context.queryKey, context.prevEntries);
+      if (context?.optimisticId != null) {
+        queryClient.setQueryData(context.queryKey, context.prevEntries ?? []);
       }
 
       // Check if it's a conflict (409) - stale state

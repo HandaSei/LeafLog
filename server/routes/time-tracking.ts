@@ -3,7 +3,9 @@ import { format } from "date-fns";
 import { isOpenSessionEntryType } from "@shared/timekeeping";
 import type { TimeEntry } from "@shared/schema";
 import { requireAuth, requireRole, requireSession } from "../auth";
-import { kioskEntry, kioskRoster } from "../services/kiosk-data";
+import { kioskEntry, kioskProtectionEnabled, kioskRoster, protectedRosterOwner } from "../services/kiosk-data";
+import { PIN_BATCH_SIZE } from "@shared/kiosk-offline";
+import { getPinVerifier } from "../services/kiosk-pins";
 import { storage, pool } from "../storage";
 import { addSSEClient, broadcastEntryUpdate, removeSSEClient } from "../sse";
 import { autoCloseStaleSession } from "./auto-close";
@@ -35,7 +37,39 @@ export function registerTimeTrackingRoutes(router: Router) {
     const ownerAccountId = req.session.userId!;
     const emps = await storage.getEmployees(ownerAccountId);
     const sanitizedEmployees = await sanitizeEmployeesForRinseBreakPolicy(ownerAccountId, emps);
-    res.json(kioskRoster(sanitizedEmployees));
+    res.json(kioskRoster(sanitizedEmployees, await protectedRosterOwner(req, storage)));
+  });
+
+  router.post("/api/steepin/offline/pins", requireSession, async (req, res) => {
+    const ownerId = req.session.userId!;
+    if (!req.session.steepinMode || req.body?.ownerId !== ownerId) return res.sendStatus(403);
+    const ids = req.body.employeeIds;
+    if (!Array.isArray(ids) || !ids.length || ids.length > PIN_BATCH_SIZE ||
+        !ids.every(id => Number.isSafeInteger(id) && id > 0)) return res.sendStatus(400);
+    const { rows } = await pool.query<{ id: number; access_code: string }>(
+      `SELECT id, access_code FROM employees WHERE owner_account_id = $1 AND id = ANY($2)
+       AND status = 'active' AND hidden_from_steepin IS NOT TRUE`, [ownerId, ids],
+    );
+    const pins = await Promise.all(rows.map(async row => ({
+      id: row.id, ...await getPinVerifier(ownerId, row.id, row.access_code),
+    })));
+    res.json(pins);
+  });
+
+  router.post("/api/steepin/offline/activate", requireSession, async (req, res) => {
+    const { userId, steepinMode, kioskDeviceId } = req.session;
+    if (!steepinMode || !kioskDeviceId || req.body?.deviceId !== kioskDeviceId || req.body.ownerId !== userId) {
+      return res.sendStatus(403);
+    }
+    if (req.session.offlineProtected) return res.json({ protected: true });
+    if (!userId || !kioskProtectionEnabled(userId)) return res.json({ protected: false });
+    const result = await pool.query(
+      "UPDATE kiosk_devices SET offline_protected = true WHERE owner_account_id = $1 AND device_id = $2 RETURNING id",
+      [userId, kioskDeviceId],
+    );
+    if (!result.rows.length) return res.sendStatus(404);
+    req.session.offlineProtected = true;
+    res.json({ protected: true });
   });
 
   // Batched fetch of "current view" entries for every active kiosk employee

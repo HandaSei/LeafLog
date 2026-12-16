@@ -5,7 +5,8 @@ import {
   timeStringToMinutes,
 } from "@shared/timekeeping";
 import { broadcastEntryUpdate } from "../../sse";
-import { pool, storage } from "../../storage";
+import { pool, storage as defaultStorage, DatabaseStorage } from "../../storage";
+import type { Employee } from "@shared/schema";
 import { autoCloseStaleSession } from "../../routes/auto-close";
 import { toDateOnly } from "../../routes/utils";
 import {
@@ -17,6 +18,8 @@ import { canUsePaidPlanFeatures } from "../subscription-limits";
 import { kioskEntry } from "../kiosk-data";
 
 type KioskActionBody = {
+  actionId?: string;
+  ownerId?: number;
   employeeId?: unknown;
   type?: string;
   passcode?: string;
@@ -38,14 +41,21 @@ export async function handleKioskAction(body: KioskActionBody, ownerAccountId: n
   }
 
   const employeeIdNum = Number(employeeId);
-  const emp = await storage.getEmployee(employeeIdNum);
+  if (body.ownerId !== undefined && body.ownerId !== ownerAccountId) {
+    return result(403, { code: "WRONG_BUSINESS", message: "Sign in to the original business to sync." });
+  }
+  if (!Number.isSafeInteger(employeeIdNum) || !["clock-in", "clock-out", "break-start", "break-end"].includes(type)
+      || (notes != null && typeof notes !== "string")) {
+    return result(400, { message: "Invalid clock action" });
+  }
+  const emp = await defaultStorage.getEmployee(employeeIdNum);
   if (!emp || emp.ownerAccountId !== ownerAccountId) return result(404, { message: "Employee not found" });
   if (emp.status !== "active" || emp.hiddenFromSteepin) {
-    return result(403, { message: "Employee is archived" });
+    return result(403, { code: "ARCHIVED", message: "Employee is archived" });
   }
 
   if (emp.accessCode !== passcode) {
-    return result(401, { message: "Invalid passcode" });
+    return result(401, { code: "INVALID_PIN", message: "Invalid passcode" });
   }
 
   const actionTime = offlineTimestamp ? new Date(offlineTimestamp) : new Date();
@@ -53,11 +63,56 @@ export async function handleKioskAction(body: KioskActionBody, ownerAccountId: n
     return result(400, { message: "Invalid offline timestamp" });
   }
 
-  await autoCloseStaleSession(employeeIdNum);
   if (offlineTimestamp && Math.abs(actionTime.getTime() - Date.now()) > OFFLINE_ACTION_MAX_DRIFT_MS) {
-    return result(400, { message: "Offline timestamp too far from current time" });
+    return result(400, { code: "OFFLINE_EXPIRED", message: "Offline timestamp too far from current time" });
   }
 
+  const { actionId } = body;
+  if (actionId !== undefined && (typeof actionId !== "string" || !/^[a-zA-Z0-9_-]{12,96}$/.test(actionId))) {
+    return result(400, { message: "Invalid action ID" });
+  }
+  await autoCloseStaleSession(employeeIdNum);
+  if (!actionId) return recordAction(emp, type, notes, offlineTimestamp, actionTime, defaultStorage, broadcastEntryUpdate);
+
+  const client = await pool.connect();
+  const events: Parameters<typeof broadcastEntryUpdate>[] = [];
+  try {
+    await client.query("BEGIN");
+    const receipt = await client.query(
+      `INSERT INTO kiosk_action_receipts (owner_account_id, action_id, employee_id, action_type)
+       VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING action_id`,
+      [ownerAccountId, actionId, employeeIdNum, type],
+    );
+    if (!receipt.rows.length) {
+      const previous = await client.query(
+        "SELECT employee_id, action_type FROM kiosk_action_receipts WHERE owner_account_id = $1 AND action_id = $2",
+        [ownerAccountId, actionId],
+      );
+      await client.query("ROLLBACK");
+      const prior = previous.rows[0];
+      return prior?.employee_id === employeeIdNum && prior.action_type === type
+        ? result(200, { alreadyRecorded: true })
+        : result(409, { message: "Clock action ID conflict" });
+    }
+    const outcome = await recordAction(emp, type, notes, offlineTimestamp, actionTime, new DatabaseStorage(client),
+      (...event) => { events.push(event); });
+    await client.query(outcome.status === 201 ? "COMMIT" : "ROLLBACK");
+    if (outcome.status === 201) for (const event of events) broadcastEntryUpdate(...event);
+    return outcome;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function recordAction(
+  emp: Employee, type: string, notes: string | undefined, offlineTimestamp: string | undefined,
+  actionTime: Date, storage: DatabaseStorage, publish: typeof broadcastEntryUpdate,
+): Promise<KioskActionResult> {
+  const employeeIdNum = emp.id;
+  const connection = storage.connection;
   let date = format(actionTime, "yyyy-MM-dd");
   let previousTime: Date | undefined;
   if (type !== "clock-in") {
@@ -68,7 +123,7 @@ export async function handleKioskAction(body: KioskActionBody, ownerAccountId: n
       return result(409, { message: `Cannot ${type}: no active shift found` });
     }
 
-    const sessionStartRow = await pool.query(
+    const sessionStartRow = await connection.query(
       `SELECT timestamp FROM time_entries
        WHERE employee_id = $1 AND entry_date = $2 AND type = 'clock-in'
        ORDER BY timestamp DESC LIMIT 1`,
@@ -76,7 +131,7 @@ export async function handleKioskAction(body: KioskActionBody, ownerAccountId: n
     );
     const sessionStartTs = sessionStartRow.rows[0]?.timestamp;
     const sessionEntries = sessionStartTs
-      ? await pool.query<{ type: string; timestamp: Date }>(
+      ? await connection.query<{ type: string; timestamp: Date }>(
           `SELECT type, timestamp FROM time_entries
            WHERE employee_id = $1 AND timestamp >= $2
            ORDER BY timestamp ASC, id ASC`,
@@ -152,7 +207,7 @@ export async function handleKioskAction(body: KioskActionBody, ownerAccountId: n
           false,
           "auto-close",
         );
-        broadcastEntryUpdate(employeeIdNum, {
+        publish(employeeIdNum, {
           type: "clock-out",
           timestamp: autoCloseTime!.toISOString(),
           source: "auto-close",
@@ -171,7 +226,7 @@ export async function handleKioskAction(body: KioskActionBody, ownerAccountId: n
       const minutesSince = differenceInMinutes(actionTime, previousTime);
       if (minutesSince < 2) {
         await storage.deleteTimeEntry(lastClockOut.id);
-        broadcastEntryUpdate(employeeIdNum, {
+        publish(employeeIdNum, {
           type: "delete",
           timestamp: actionTime.toISOString(),
           source: "auto-reclock",
@@ -201,7 +256,7 @@ export async function handleKioskAction(body: KioskActionBody, ownerAccountId: n
           true,
           "auto-reclock",
         );
-        broadcastEntryUpdate(employeeIdNum, {
+        publish(employeeIdNum, {
           type: "break-end",
           timestamp: actionTime.toISOString(),
           source: "auto-reclock",
@@ -274,7 +329,7 @@ export async function handleKioskAction(body: KioskActionBody, ownerAccountId: n
 
     const recentEntriesInWindow = async (entryType: string): Promise<Date[]> => {
       const since = new Date(entryActionTime.getTime() - 36 * 60 * 60 * 1000);
-      const rows = await pool.query(
+      const rows = await connection.query(
         `SELECT timestamp FROM time_entries
          WHERE employee_id = $1 AND type = $2 AND id <> $3 AND timestamp >= $4`,
         [employeeIdNum, entryType, entry.id, since.toISOString()],
@@ -379,7 +434,7 @@ export async function handleKioskAction(body: KioskActionBody, ownerAccountId: n
     }
   }
 
-  broadcastEntryUpdate(employeeIdNum, {
+  publish(employeeIdNum, {
     type: entry.type,
     timestamp: entry.timestamp instanceof Date ? entry.timestamp.toISOString() : String(entry.timestamp),
     source: "employee",
