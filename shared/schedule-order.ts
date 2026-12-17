@@ -12,7 +12,9 @@ export function sameOrder(a: readonly number[], b: readonly number[]) {
   return a.length === b.length && a.every((id, i) => id === b[i]);
 }
 
-const employeeIds = z.array(z.number().int().positive().max(2147483647)).min(1)
+// Reject oversized requests before Zod allocates validation errors for each ID.
+const employeeIds = z.custom<unknown[]>(value => Array.isArray(value) && value.length <= 10_000)
+  .pipe(z.array(z.number().int().positive().max(2147483647)).min(1))
   .refine(ids => new Set(ids).size === ids.length);
 
 export const scheduleOrderSchema = z.object({

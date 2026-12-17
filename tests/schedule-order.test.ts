@@ -43,6 +43,19 @@ test("a stale order or changed membership does not match the saved roster", () =
   assert(!sameOrder([2, 1], [2]));
 });
 
+test("large teams can reorder, but oversized lists fail before per-ID validation", () => {
+  const team = Array.from({ length: 1000 }, (_, i) => i + 1);
+  assert(scheduleOrderSchema.safeParse({ expectedIds: team, employeeIds: [...team].reverse() }).success);
+  for (const field of ["expectedIds", "employeeIds"]) {
+    const result = scheduleOrderSchema.safeParse({
+      expectedIds: team, employeeIds: null, [field]: Array(10_001).fill(null),
+    });
+    assert(!result.success);
+    assert.equal(result.error.issues.length, 1);
+    assert.deepEqual(result.error.issues[0].path, [field]);
+  }
+});
+
 test("generic employee forms cannot change the schedule position", () => {
   assert(!("schedulePosition" in insertEmployeeSchema.parse({ name: "Alex", schedulePosition: 1 })));
   assert.deepEqual(insertEmployeeSchema.partial().parse({ schedulePosition: 3 }), {});
