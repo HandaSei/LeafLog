@@ -259,7 +259,9 @@ export default function SteepInPage() {
     dataUpdatedAt: entriesUpdatedAt,
   } = useQuery<TimeEntry[]>({
     queryKey: ["/api/steepin/entries", selectedEmployee?.id?.toString() || ""],
-    queryFn: getQueryFn({ on401: "returnNull" }),
+    // Keep the last valid list while AuthProvider recovers the session.
+    // A 401 is not an empty shift history.
+    queryFn: getQueryFn({ on401: "throw" }),
     enabled: isActive && !!selectedEmployee && kioskSessionReady,
     initialData: () => {
       if (selectedEmployee && authState?.steepinEntries) {
@@ -274,7 +276,7 @@ export default function SteepInPage() {
     // Retry failed fetches when coming back online
     retry: (failureCount, error: any) => {
       // Don't retry if offline - will be handled by visibility/online handlers
-      if (!navigator.onLine) return false;
+      if (!navigator.onLine || error?.message?.startsWith("401:")) return false;
       // Retry up to 3 times when online
       return failureCount < 3;
     },
