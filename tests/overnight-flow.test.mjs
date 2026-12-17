@@ -2,6 +2,7 @@
 import pg from "pg";
 import bcrypt from "bcryptjs";
 import { randomBytes } from "node:crypto";
+import { testKioskRestore } from "./kiosk-restore.mjs";
 
 const BASE_URL = process.env.TEST_BASE_URL || "http://localhost:5000";
 const DB_URL =
@@ -108,7 +109,7 @@ async function setup() {
     [employeeId, sessionDate]
   );
 
-  return { accountId, employeeId, cutover, sessionDate };
+  return { accountId, employeeId, cutover, sessionDate, credentials: { username, password } };
 }
 
 async function teardown({ accountId, employeeId }) {
@@ -278,6 +279,8 @@ async function run() {
   }
 
   await runNonUtcScenario({ accountId });
+  await testKioskRestore(BASE_URL, ctx.credentials, accountId);
+  pass("Device key enrollment, signed restore, replay rejection, unlock and remote removal");
 }
 
 // Find the UTC instant whose Europe/Rome wall-clock matches the given local
@@ -463,6 +466,7 @@ async function runNonUtcScenario({ accountId }) {
           .catch(() => console.warn("Test session logout failed"));
       }
       if (testAccountId) {
+        await pool.query("DELETE FROM kiosk_devices WHERE owner_account_id = $1", [testAccountId]);
         await pool.query("DELETE FROM kiosk_action_receipts WHERE owner_account_id = $1", [testAccountId]);
         await pool.query("DELETE FROM accounts WHERE id = $1", [testAccountId]);
       }

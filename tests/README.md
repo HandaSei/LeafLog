@@ -30,7 +30,9 @@ math from Task #9. The test:
      `409`.
    - Late and early alerts DO fire for a separate employee whose clock
      events are genuinely late/early across the midnight cutover.
-4. Cleans up the test data, signs out and removes the temporary account.
+4. Verifies locked-device key enrollment, signed restoration, replay and
+   wrong-key rejection, unlock without logout and removal of active access.
+5. Cleans up the test data, signs out and removes the temporary account.
 
 Run with:
 

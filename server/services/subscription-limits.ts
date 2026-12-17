@@ -208,17 +208,16 @@ export async function assertCanRegisterKioskDevice(ownerAccountId: number, devic
 }
 
 export async function registerKioskDeviceForSubscription(ownerAccountId: number, deviceId: string, deviceName: string): Promise<KioskDevice> {
-  if (!(await isRinseAccountId(ownerAccountId))) {
-    return storage.registerKioskDevice(ownerAccountId, deviceId, deviceName);
-  }
-
+  const rinse = await isRinseAccountId(ownerAccountId);
+  // Serialize first registration across tabs on every plan. Two rows for the
+  // same tablet would make restore and revocation ambiguous.
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
     await client.query("SELECT pg_advisory_xact_lock(726901, $1::int)", [ownerAccountId]);
 
     const existing = await client.query<{ id: number }>(
-      "SELECT id FROM kiosk_devices WHERE owner_account_id = $1 AND device_id = $2",
+      "SELECT id FROM kiosk_devices WHERE owner_account_id = $1 AND device_id = $2 ORDER BY restore_public_key IS NOT NULL DESC, id LIMIT 1 FOR UPDATE",
       [ownerAccountId, deviceId],
     );
 
@@ -232,11 +231,11 @@ export async function registerKioskDeviceForSubscription(ownerAccountId: number,
       return result.rows[0];
     }
 
-    const count = await client.query<{ count: number }>(
+    const count = rinse && await client.query<{ count: number }>(
       "SELECT COUNT(*)::int as count FROM kiosk_devices WHERE owner_account_id = $1",
       [ownerAccountId],
     );
-    if ((count.rows[0]?.count ?? 0) >= RINSE_PLAN_LIMITS.maxKioskDevices) {
+    if (count && (count.rows[0]?.count ?? 0) >= RINSE_PLAN_LIMITS.maxKioskDevices) {
       throw new RinseFeatureLimitError(
         409,
         "RINSE_DEVICE_LIMIT",

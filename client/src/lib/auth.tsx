@@ -5,6 +5,8 @@ import { API_BASE_URL } from "@/lib/api-base";
 import { cacheSteepInTheme, steepInThemeKey } from "@/lib/steepin-theme";
 import { getDeviceName, getOrCreateDeviceId } from "@/lib/device";
 import { offlineProtocol } from "@/lib/kiosk-vault";
+import { restoreKiosk } from "@/lib/kiosk-identity";
+import { forgetRoster } from "@/lib/kiosk-roster";
 import type { PaidTrialTierId } from "@shared/subscription";
 const AUTH_CACHE_KEY = "leaflog_auth_state";
 const BOOTSTRAP_TIMEOUT_MS = 5000; // 5 second timeout for bootstrap
@@ -82,20 +84,20 @@ function getDashboardBootstrapDates() {
   };
 }
 
-async function attemptSteepinRestore(): Promise<boolean> {
-  try {
-    const deviceId = localStorage.getItem("leaflog_device_id");
-    if (!deviceId) return false;
-    const res = await fetch(`${API_BASE_URL}/api/auth/steepin-restore`, {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ deviceId }),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
+// A cold start, a reconnect and a background 401 can all arrive together.
+// Share one recovery so they don't race to regenerate the same session.
+let verification: Promise<AuthState | null> | undefined;
+function verifySession(timeoutMs = BOOTSTRAP_TIMEOUT_MS) {
+  return verification ??= fetchBootstrapWithTimeout(0, timeoutMs).finally(() => {
+    verification = undefined;
+  });
+}
+
+function clearRevokedKiosk(ownerId: number) {
+  saveCachedAuth(null);
+  clearLegacyRoster();
+  forgetRoster(ownerId);
+  queryClient.clear();
 }
 
 async function fetchBootstrapWithTimeout(retryCount = 0, timeoutMs = BOOTSTRAP_TIMEOUT_MS, kioskLogin = false): Promise<AuthState | null> {
@@ -125,20 +127,22 @@ async function fetchBootstrapWithTimeout(retryCount = 0, timeoutMs = BOOTSTRAP_T
     clearTimeout(timeoutId);
     
     if (!res.ok) {
-      const cached = readCachedAuth();
-      return cached ?? null;
+      if (res.status === 401 && cached?.steepinMode && cached.user) {
+        clearRevokedKiosk(cached.user.id);
+        return null;
+      }
+      return readCachedAuth() ?? null;
     }
     const data = await res.json();
 
     if (data.auth && !data.auth.authenticated) {
       const cachedAuth = readCachedAuth();
-      if (cachedAuth?.steepinMode) {
-        saveCachedAuth(null);
-        const restored = await attemptSteepinRestore();
-        if (restored) {
-          // Retry with incremented counter to prevent infinite loop
+      if (cachedAuth?.steepinMode && cachedAuth.user) {
+        if (retryCount === 0 && await restoreKiosk(cachedAuth.user.id)) {
           return fetchBootstrapWithTimeout(retryCount + 1, timeoutMs, true);
         }
+        clearRevokedKiosk(cachedAuth.user.id);
+        return null;
       }
     }
 
@@ -248,6 +252,7 @@ interface AuthContextType {
   isManager: boolean;
   isEmployee: boolean;
   isSteepIn: boolean;
+  kioskSessionReady: boolean;
   isShadowAccount: boolean;
   login: (username: string, password: string) => Promise<void>;
   loginSteepIn: (username: string, password: string) => Promise<void>;
@@ -267,7 +272,6 @@ const AuthContext = createContext<AuthContextType | null>(null);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   // Read cached auth once on mount
   const cachedAuthRef = useRef(readCachedAuth());
-  const didVerifyRef = useRef(false);
   
   // Start with cached auth if available, otherwise undefined (loading state)
   // This ensures first-load waits for verification, but returning users see UI immediately
@@ -280,6 +284,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   
   // Track if initial verification is complete
   const [isInitialVerificationComplete, setIsInitialVerificationComplete] = useState(!!cachedAuthRef.current);
+  // Cached kiosks render immediately; defer online sync until the session
+  // check (including any signed restoration) finishes after startup or wake.
+  const [kioskSessionReady, setKioskSessionReady] = useState(false);
+  const lastKioskRecovery = useRef(0);
   
   // Ref to track current auth state for comparison in background verification
   // Must be declared before the effect that uses it
@@ -291,17 +299,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // Background verification effect on mount
   // Uses cached auth immediately for instant UI, verifies in background
   useEffect(() => {
-    // Prevent double execution in React StrictMode
-    if (didVerifyRef.current) return;
-    didVerifyRef.current = true;
-    
     let isMounted = true;
     
     async function verifyAuth() {
       try {
         // Use shorter timeout for background verification to not block UI
         // If server is slow, we still have cached auth to show
-        const freshAuth = await fetchBootstrapWithTimeout(0, VERIFICATION_TIMEOUT_MS);
+        const freshAuth = await verifySession(VERIFICATION_TIMEOUT_MS);
         
         if (!isMounted) return;
         
@@ -322,6 +326,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (isMounted) {
           setIsInitialVerificationComplete(true);
         }
+      } finally {
+        if (isMounted) setKioskSessionReady(navigator.onLine);
       }
     }
     
@@ -333,10 +339,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // Listen for 401 auth errors from API calls and force logout
   useEffect(() => {
-    const unsubscribe = onAuthError(() => {
-      // Session expired on server - force logout
+    const unsubscribe = onAuthError((code) => {
+      if (authState?.steepinMode && authState.user) {
+        if (code === "DEVICE_REVOKED") {
+          clearRevokedKiosk(authState.user.id);
+          setAuthState(null);
+        } else {
+          // A temporary restore outage can leave every poll returning 401.
+          // Let the next device check retry, without restarting a request loop.
+          const now = Date.now();
+          if (now - lastKioskRecovery.current < 10_000) return;
+          lastKioskRecovery.current = now;
+          setKioskSessionReady(false);
+          void verifySession().then(fresh => {
+            if (authStateRef.current === authState) setAuthState(fresh);
+          }).finally(() => setKioskSessionReady(navigator.onLine));
+        }
+        return;
+      }
       if (authState?.authenticated) {
         console.warn('[Auth] Session expired, forcing logout');
         saveCachedAuth(null);
@@ -348,7 +369,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
     
     return unsubscribe;
-  }, [authState?.authenticated]);
+  }, [authState]);
 
   // Handle online/offline transitions
   useEffect(() => {
@@ -360,12 +381,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         wasOffline = false;
         // Re-verify auth when coming back online
         try {
-          const freshAuth = await fetchBootstrapWithTimeout();
+          const freshAuth = await verifySession();
           setAuthState(freshAuth);
           // Refresh all cached queries
           queryClient.invalidateQueries({ queryKey: ['/api'] });
         } catch (error) {
           console.warn('[Auth] Failed to re-verify after coming online:', error);
+        } finally {
+          setKioskSessionReady(navigator.onLine);
         }
       }
     };
@@ -373,6 +396,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const handleOffline = () => {
       console.log('[Auth] Connection lost');
       wasOffline = true;
+      setKioskSessionReady(false);
     };
     
     window.addEventListener('online', handleOnline);
@@ -418,6 +442,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       saveCachedAuth(null);
       const freshAuth = await fetchBootstrapWithTimeout(0, BOOTSTRAP_TIMEOUT_MS, true);
       setAuthState(freshAuth);
+      setKioskSessionReady(navigator.onLine);
     },
   });
 
@@ -571,6 +596,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     isManager: user?.role === "manager",
     isEmployee: user?.role === "employee",
     isSteepIn: !!authState?.steepinMode,
+    kioskSessionReady,
     isShadowAccount: isShadow,
     login,
     loginSteepIn,

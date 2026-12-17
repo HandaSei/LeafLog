@@ -1,5 +1,6 @@
 import { eq, and, gt, desc, inArray, gte, lte, asc } from "drizzle-orm";
 import { randomInt } from "node:crypto";
+import { closeKioskStreams } from "./sse";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import {
@@ -309,8 +310,7 @@ export interface IStorage {
   getAllAccounts(): Promise<AccountSummaryRow[]>;
 
   getKioskDevices(ownerAccountId: number): Promise<KioskDevice[]>;
-  registerKioskDevice(ownerAccountId: number, deviceId: string, deviceName: string): Promise<KioskDevice>;
-  getLockedKioskDeviceByDeviceId(deviceId: string): Promise<{ ownerAccountId: number } | null>;
+  touchKioskDevice(id: number, ownerAccountId: number, deviceId: string, name: string): Promise<KioskDevice | undefined>;
   updateKioskDeviceLock(id: number, ownerAccountId: number, isLocked: boolean): Promise<KioskDevice | undefined>;
   deleteKioskDevice(id: number, ownerAccountId: number): Promise<void>;
   getKioskDeviceStatus(ownerAccountId: number, deviceId: string): Promise<KioskDeviceStatus | null>;
@@ -1185,26 +1185,15 @@ export class DatabaseStorage implements IStorage {
     return res.rows;
   }
 
-  async registerKioskDevice(ownerAccountId: number, deviceId: string, deviceName: string): Promise<KioskDevice> {
-    const existing = await pool.query<{ id: number }>(
-      "SELECT id FROM kiosk_devices WHERE owner_account_id = $1 AND device_id = $2",
-      [ownerAccountId, deviceId]
+  async touchKioskDevice(id: number, ownerAccountId: number, deviceId: string, name: string) {
+    const result = await pool.query<KioskDevice>(
+      `UPDATE kiosk_devices SET device_name = $4, last_seen = NOW()
+       WHERE id = $1 AND owner_account_id = $2 AND device_id = $3
+       RETURNING id, owner_account_id as "ownerAccountId", device_id as "deviceId",
+                 device_name as "deviceName", is_locked as "isLocked", last_seen as "lastSeen"`,
+      [id, ownerAccountId, deviceId, name],
     );
-    if (existing.rows.length > 0) {
-      const res = await pool.query<KioskDevice>(
-        `UPDATE kiosk_devices SET device_name = $1, last_seen = NOW() WHERE id = $2
-         RETURNING id, owner_account_id as "ownerAccountId", device_id as "deviceId", device_name as "deviceName", is_locked as "isLocked", last_seen as "lastSeen"`,
-        [deviceName, existing.rows[0].id]
-      );
-      return res.rows[0];
-    }
-    const res = await pool.query<KioskDevice>(
-      `INSERT INTO kiosk_devices (owner_account_id, device_id, device_name, is_locked, last_seen)
-       VALUES ($1, $2, $3, false, NOW())
-       RETURNING id, owner_account_id as "ownerAccountId", device_id as "deviceId", device_name as "deviceName", is_locked as "isLocked", last_seen as "lastSeen"`,
-      [ownerAccountId, deviceId, deviceName]
-    );
-    return res.rows[0];
+    return result.rows[0];
   }
 
   async updateKioskDeviceLock(id: number, ownerAccountId: number, isLocked: boolean): Promise<KioskDevice | undefined> {
@@ -1217,7 +1206,10 @@ export class DatabaseStorage implements IStorage {
   }
 
   async deleteKioskDevice(id: number, ownerAccountId: number): Promise<void> {
-    await pool.query("DELETE FROM kiosk_devices WHERE id = $1 AND owner_account_id = $2", [id, ownerAccountId]);
+    const result = await pool.query(
+      "DELETE FROM kiosk_devices WHERE id = $1 AND owner_account_id = $2 RETURNING id", [id, ownerAccountId],
+    );
+    if (result.rows.length) closeKioskStreams(id);
   }
 
   async getKioskDeviceStatus(ownerAccountId: number, deviceId: string): Promise<KioskDeviceStatus | null> {
@@ -1234,15 +1226,6 @@ export class DatabaseStorage implements IStorage {
       .where(and(eq(kioskDevices.ownerAccountId, ownerAccountId), eq(kioskDevices.deviceId, deviceId)))
       .limit(1);
     return status ?? null;
-  }
-
-  async getLockedKioskDeviceByDeviceId(deviceId: string): Promise<{ ownerAccountId: number } | null> {
-    const res = await pool.query<{ ownerAccountId: number }>(
-      `SELECT owner_account_id as "ownerAccountId" FROM kiosk_devices WHERE device_id = $1 AND is_locked = true LIMIT 1`,
-      [deviceId]
-    );
-    if (res.rows.length === 0) return null;
-    return res.rows[0];
   }
 
   async renameKioskDevice(id: number, ownerAccountId: number, deviceName: string): Promise<KioskDevice | undefined> {

@@ -12,6 +12,15 @@ async function createIndexIfTableExists(tableName: string, createIndexSql: strin
 
 export async function runMigrations() {
   await pool.query("ALTER TABLE IF EXISTS kiosk_devices ADD COLUMN IF NOT EXISTS offline_protected boolean NOT NULL DEFAULT false");
+  await pool.query("ALTER TABLE IF EXISTS kiosk_devices ADD COLUMN IF NOT EXISTS restore_public_key text");
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS kiosk_challenges (
+      digest text PRIMARY KEY,
+      expires_at timestamptz NOT NULL
+    )
+  `);
+  await pool.query("CREATE INDEX IF NOT EXISTS kiosk_challenges_expiry_idx ON kiosk_challenges (expires_at)");
+  await pool.query("DELETE FROM kiosk_challenges WHERE expires_at <= NOW()");
   await pool.query(`
     CREATE TABLE IF NOT EXISTS kiosk_action_receipts (
       owner_account_id integer NOT NULL,

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { Employee } from "../shared/schema";
 import { kioskRoster, protectedRosterOwner } from "../server/services/kiosk-data";
 import { getPinVerifier, pinVersion } from "../server/services/kiosk-pins";
+import { challengeDigest, newChallenge, verifyDeviceProof } from "../server/services/kiosk-proof";
 import { deviceKey, matchesPin, seal, unseal } from "../client/src/lib/kiosk-vault";
 import { cachedRoster, prepareRoster, verifyOffline } from "../client/src/lib/kiosk-roster";
 import { addToQueue, migrateQueue, pendingActions, processQueue } from "../client/src/lib/offline-queue";
@@ -15,6 +16,30 @@ const action = {
   id: "test-punch-0001", employeeId: employee.id, type: "clock-in", passcode: employee.accessCode,
   notes: "private test", timestamp: "2026-03-01T10:00:00.000Z", date: "2026-03-01",
 };
+
+test("restore challenges cannot cross owners, devices, registrations, keys or enrollment sessions", async () => {
+  const challenge = newChallenge();
+  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
+  const publicKey = Buffer.from(await crypto.subtle.exportKey("raw", pair.publicKey)).toString("base64");
+  const signature = Buffer.from(await crypto.subtle.sign(
+    { name: "ECDSA", hash: "SHA-256" }, pair.privateKey, new TextEncoder().encode(challenge),
+  )).toString("base64");
+  assert(await verifyDeviceProof(publicKey, challenge, signature));
+  assert(!await verifyDeviceProof(publicKey, newChallenge(), signature));
+  assert(!await verifyDeviceProof(publicKey, challenge, {}));
+  assert(!await verifyDeviceProof("invalid", challenge, signature));
+  const device = { id: 1, ownerAccountId: owner, deviceId: "tablet", restorePublicKey: publicKey };
+  const purpose = { kind: "restore" } as const;
+  const digest = challengeDigest(device, purpose, challenge);
+  for (const patch of [{ id: 2 }, { ownerAccountId: owner + 1 }, { deviceId: "other" }, { restorePublicKey: null }]) {
+    assert.notEqual(challengeDigest({ ...device, ...patch }, purpose, challenge), digest);
+  }
+  const enroll = { kind: "enroll", publicKey, sessionId: "session" } as const;
+  const enrollment = challengeDigest(device, enroll, challenge);
+  assert.notEqual(enrollment, digest);
+  assert.notEqual(enrollment, challengeDigest(device, { ...enroll, sessionId: "other" }, challenge));
+  assert.notEqual(enrollment, challengeDigest(device, { ...enroll, publicKey: "other" }, challenge));
+});
 
 test("a protected roster uses a business- and employee-specific version, not a PIN", async () => {
   const version = roster[0].pinVersion;

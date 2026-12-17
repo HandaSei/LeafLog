@@ -4,6 +4,7 @@ import pgSession from "connect-pg-simple";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { kioskUser } from "./services/kiosk-data";
+import { checkKioskRegistration, consumeChallenge, enrollRestoreKey, getRegistration, issueChallenge } from "./services/kiosk-identity";
 import { storage } from "./storage";
 import { loginSchema, registerManagerSchema, accessCodeLoginSchema, forgotPasswordSchema, resetPasswordSchema, verifyEmailSchema, upgradeEmployeeSchema, type Account } from "@shared/schema";
 import { format } from "date-fns";
@@ -23,6 +24,9 @@ declare module "express-session" {
     employeeId: number | null;
     steepinMode: boolean;
     kioskDeviceId?: string;
+    kioskRegistrationId?: number;
+    kioskAuth?: "password" | "signed" | "legacy";
+    kioskCredentialAt?: number;
     offlineProtected?: boolean;
   }
 }
@@ -66,16 +70,22 @@ function saveSession(req: Request): Promise<void> {
   });
 }
 
-async function startAccountSession(req: Request, account: Account, options?: { steepinMode?: boolean; deviceId?: string }) {
-  const steepinMode = options?.steepinMode ?? false;
+async function startAccountSession(req: Request, account: Account, kiosk?: {
+  auth: "password" | "signed" | "legacy";
+  registration?: Awaited<ReturnType<typeof getRegistration>>;
+}) {
+  const steepinMode = !!kiosk;
   await regenerateSession(req);
   req.session.userId = account.id;
   req.session.role = account.role;
   req.session.employeeId = account.employeeId ?? null;
   req.session.steepinMode = steepinMode;
-  if (steepinMode && options?.deviceId && typeof options.deviceId === "string") {
-    req.session.kioskDeviceId = options.deviceId;
-    req.session.offlineProtected = !!(await storage.getKioskDeviceStatus(account.id, options.deviceId))?.offlineProtected;
+  if (kiosk) {
+    req.session.kioskAuth = kiosk.auth;
+    if (kiosk.auth === "password") req.session.kioskCredentialAt = Date.now();
+    req.session.kioskDeviceId = kiosk.registration?.deviceId;
+    req.session.kioskRegistrationId = kiosk.registration?.id;
+    req.session.offlineProtected = kiosk.registration?.offlineProtected;
   }
   setSessionLifetime(req, steepinMode ? STEEPIN_SESSION_MAX_AGE_MS : STANDARD_SESSION_MAX_AGE_MS);
   await saveSession(req);
@@ -249,15 +259,30 @@ export const authRateLimiter = makeLimiter({
   blockMessage: "Too many attempts. You are blocked for 1 hour.",
 });
 
-// Relaxed limiter for kiosk operational endpoints; busy shops with many employees
-// share one public IP, so the credential-tier limit would lock out the whole site.
-// Still bounds brute-force at ~13/min per IP, after which the device cools down.
+// Only sign-in, exit and old clients' single-step recovery share this budget.
 export const kioskRateLimiter = makeLimiter({
   prefix: "kiosk",
   max: 200,
   blockMs: 30 * 60 * 1000,
   blockMessage: "Too many attempts from this device. Try again in 30 minutes.",
 });
+
+// Keep the signed handshake out of the shared credential budget. Bound the
+// two steps independently, including malformed requests and unknown IDs.
+const restoreLimiter = (prefix: string) => makeLimiter({
+  prefix,
+  max: 600,
+  blockMs: WINDOW_MS,
+  blockMessage: "Too many restore attempts. Please try again later.",
+});
+const limitChallenge = restoreLimiter("restore-request");
+const limitProof = restoreLimiter("restore-proof");
+
+function limitRestore(req: Request, res: Response, next: NextFunction) {
+  if (req.body?.requestChallenge === true) return limitChallenge(req, res, next);
+  if (req.body?.challenge || req.body?.signature) return limitProof(req, res, next);
+  return kioskRateLimiter(req, res, next);
+}
 
 function generateAccessCode(agencyName: string, employeeName: string): string {
   const sanitize = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 12);
@@ -266,6 +291,12 @@ function generateAccessCode(agencyName: string, employeeName: string): string {
 }
 
 export function registerAuthRoutes(router: Router) {
+  router.use("/api", (req, res, next) => {
+    // Login and restore must still work when the old cookie has been revoked.
+    if (req.method === "POST" && req.path.startsWith("/auth/")) return next();
+    return checkKioskRegistration(req, res, next);
+  });
+
   router.get("/api/auth/me", async (req, res) => {
     if (!req.session.userId) {
       return res.json({ authenticated: false });
@@ -607,7 +638,7 @@ export function registerAuthRoutes(router: Router) {
     if (isRinseAccount(account) && (!deviceId || typeof deviceId !== "string")) {
       return res.status(400).json({ message: "Device ID is required for Rinse SteepIn login" });
     }
-    if (isRinseAccount(account) && typeof deviceId === "string") {
+    if (typeof deviceId === "string" && deviceId) {
       try {
         const name = (typeof deviceName === "string" && deviceName.trim()) ? deviceName.trim() : "Unknown Device";
         await registerKioskDeviceForSubscription(account.id, deviceId, name);
@@ -618,24 +649,36 @@ export function registerAuthRoutes(router: Router) {
         throw err;
       }
     }
-    await startAccountSession(req, account, { steepinMode: true, deviceId });
+    const registration = typeof deviceId === "string" && deviceId ? await getRegistration(deviceId, account.id) : undefined;
+    if (deviceId && !registration) return res.sendStatus(403);
+    await startAccountSession(req, account, { auth: "password", registration });
     res.json({ user: kioskUser(account) });
   });
 
-  router.post("/api/auth/steepin-restore", kioskRateLimiter, async (req, res) => {
-    const { deviceId } = req.body;
-    if (!deviceId || typeof deviceId !== "string") {
+  router.post("/api/devices/restore-key", requireSession, enrollRestoreKey);
+
+  router.post("/api/auth/steepin-restore", limitRestore, async (req, res) => {
+    const { deviceId, ownerId, challenge, signature, requestChallenge } = req.body ?? {};
+    if (!deviceId || typeof deviceId !== "string" || (ownerId !== undefined &&
+        (!Number.isSafeInteger(ownerId) || ownerId < 1 || ownerId > 2147483647))) {
       return res.status(400).json({ message: "deviceId is required" });
     }
-    const device = await storage.getLockedKioskDeviceByDeviceId(deviceId);
-    if (!device) {
-      return res.status(403).json({ message: "Device not found or not locked" });
+    const denied = () => res.status(403).json({ message: "Sign in to SteepIn with manager credentials." });
+    const device = await getRegistration(deviceId, ownerId);
+    if (!device?.isLocked) return denied();
+    if (device.restorePublicKey) {
+      if (requestChallenge === true) {
+        return res.json({ challenge: await issueChallenge(device, { kind: "restore" }) });
+      }
+      if (!await consumeChallenge(device, { kind: "restore" }, challenge, signature)) return denied();
+    } else if (challenge || signature || process.env.STEEPIN_ALLOW_LEGACY_RESTORE === "false") {
+      return denied();
     }
     const account = await storage.getAccount(device.ownerAccountId);
-    if (!account || (account.role !== "admin" && account.role !== "manager")) {
-      return res.status(403).json({ message: "Owner account not eligible for SteepIn" });
-    }
-    await startAccountSession(req, account, { steepinMode: true, deviceId });
+    const current = await getRegistration(deviceId, device.ownerAccountId);
+    if (!account || !current?.isLocked || current.id !== device.id ||
+        current.restorePublicKey !== device.restorePublicKey) return denied();
+    await startAccountSession(req, account, { auth: device.restorePublicKey ? "signed" : "legacy", registration: current });
     res.json({ success: true });
   });
 

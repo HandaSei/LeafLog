@@ -8,6 +8,16 @@ const legacyAuth = "leaflog_steepin_auth";
 const rosterKey = (owner: number) => "leaflog_roster_v2:" + owner;
 const pinKey = (owner: number, id: number, version: string) => `leaflog_pin_v2:${owner}:${id}:${version}`;
 
+// Keep the encryption key and queued punches for manager-authorized recovery.
+export function forgetRoster(owner: number) {
+  try {
+    localStorage.removeItem(rosterKey(owner));
+    for (const name of Object.keys(localStorage)) {
+      if (name.startsWith("leaflog_pin_v2:" + owner + ":")) localStorage.removeItem(name);
+    }
+  } catch { /* Storage may be disabled. */ }
+}
+
 function legacyEmployees(owner: number): KioskEmployee[] {
   const auth = JSON.parse(localStorage.getItem(legacyAuth) || "null");
   if (auth?.user?.id && auth.user.id !== owner) return [];

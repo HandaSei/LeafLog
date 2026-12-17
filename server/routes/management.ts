@@ -6,6 +6,7 @@ import { adminGiftSubscriptionSchema, breakPolicySchema, clockRoundingSettingsSc
 import { computeEffectiveSubscription } from "@shared/subscription";
 import { requireAuth, requireRole, requireSession } from "../auth";
 import { kioskRoster, kioskUser, protectedRosterOwner } from "../services/kiosk-data";
+import { canEnroll, getRegistration } from "../services/kiosk-identity";
 import { pool, storage } from "../storage";
 import { DATE_ONLY_RE, type RecentEntryRow } from "./utils";
 import { addManagerSSEClient, removeManagerSSEClient } from "../sse";
@@ -647,15 +648,24 @@ export function registerManagementRoutes(router: Router) {
     }
     const name = (typeof deviceName === "string" && deviceName.trim()) ? deviceName.trim() : "Unknown Device";
     const ownerAccountId = req.session.userId!;
+    if (req.session.steepinMode && req.session.kioskDeviceId && req.session.kioskDeviceId !== deviceId) {
+      return res.status(403).json({ message: "Sign in to register a different device." });
+    }
     try {
-      const device = await registerKioskDeviceForSubscription(ownerAccountId, deviceId, name);
-      if (req.session.steepinMode && !req.session.kioskDeviceId) {
-        req.session.kioskDeviceId = deviceId;
-        if ((await storage.getKioskDeviceStatus(ownerAccountId, deviceId))?.offlineProtected) {
-          req.session.offlineProtected = true;
-        }
+      const registrationId = req.session.kioskRegistrationId;
+      const device = registrationId
+        ? await storage.touchKioskDevice(registrationId, ownerAccountId, deviceId, name)
+        : await registerKioskDeviceForSubscription(ownerAccountId, deviceId, name);
+      if (!device) return res.status(401).json({ code: "DEVICE_REVOKED" });
+      if (!req.session.steepinMode) return res.json(device);
+      const registration = res.locals.kioskRegistration ?? await getRegistration(deviceId, ownerAccountId);
+      if (!registration || registration.id !== device.id) {
+        return res.status(401).json({ code: "DEVICE_REVOKED" });
       }
-      return res.json(device);
+      req.session.kioskDeviceId = deviceId;
+      req.session.kioskRegistrationId = device.id;
+      if (registration.offlineProtected) req.session.offlineProtected = true;
+      return res.json({ ...device, canEnrollRestoreKey: canEnroll(req, registration) });
     } catch (err) {
       if (err instanceof RinseFeatureLimitError) {
         return sendRinseFeatureLimitError(res, err);

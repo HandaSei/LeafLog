@@ -2,7 +2,7 @@ import { QueryClient, QueryFunction } from "@tanstack/react-query";
 import { API_BASE_URL } from "@/lib/api-base";
 
 // Event emitter for auth errors (session expiry)
-type AuthErrorHandler = () => void;
+type AuthErrorHandler = (code?: string) => void;
 const authErrorHandlers: AuthErrorHandler[] = [];
 
 export function onAuthError(handler: AuthErrorHandler) {
@@ -13,8 +13,8 @@ export function onAuthError(handler: AuthErrorHandler) {
   };
 }
 
-function emitAuthError() {
-  authErrorHandlers.forEach(handler => handler());
+function emitAuthError(code?: string) {
+  authErrorHandlers.forEach(handler => handler(code));
 }
 
 async function throwIfResNotOk(res: Response, path?: string) {
@@ -29,7 +29,7 @@ async function throwIfResNotOk(res: Response, path?: string) {
       // PIN rejection is not a session failure, including on older servers.
       const wrongPin = path === "/api/steepin/action" &&
         (parsed?.code === "INVALID_PIN" || parsed?.message === "Invalid passcode");
-      if (!wrongPin) emitAuthError();
+      if (!wrongPin) emitAuthError(parsed?.code);
     }
     if (parsed?.message) throw new Error(`${res.status}: ${parsed.message}`);
 
@@ -68,7 +68,8 @@ export const getQueryFn: <T>(options: {
     });
 
     if (unauthorizedBehavior === "returnNull" && res.status === 401) {
-      emitAuthError();
+      const error = await res.json().catch(() => null);
+      emitAuthError(error?.code);
       return null;
     }
 

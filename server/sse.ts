@@ -3,6 +3,8 @@ import type { Response } from "express";
 interface EmployeeSSEClient {
   res: Response;
   employeeId: number;
+  registrationId?: number;
+  legacy: boolean;
 }
 
 interface ManagerSSEClient {
@@ -50,9 +52,40 @@ function cleanupEmptyManagerSet(accountId: number) {
   }
 }
 
+export function closeKioskStreams(registrationId: number, legacyOnly = false) {
+  for (const group of clients.values()) {
+    for (const client of group) {
+      if (client.registrationId !== registrationId || (legacyOnly && !client.legacy)) continue;
+      removeSSEClient(client);
+      client.res.end();
+    }
+  }
+}
+
+// A removal may have happened on another app instance. Recheck all open
+// kiosk streams in one query per heartbeat, not one query per employee.
+async function recheckKioskStreams() {
+  const ids = new Set<number>();
+  for (const group of clients.values()) {
+    for (const client of group) if (client.registrationId) ids.add(client.registrationId);
+  }
+  if (!ids.size) return;
+  const { pool } = await import("./storage");
+  const { rows } = await pool.query<{ id: number; enrolled: boolean }>(
+    "SELECT id, restore_public_key IS NOT NULL AS enrolled FROM kiosk_devices WHERE id = ANY($1)",
+    [[...ids]],
+  );
+  for (const row of rows) {
+    ids.delete(row.id);
+    if (row.enrolled) closeKioskStreams(row.id, true);
+  }
+  for (const id of ids) closeKioskStreams(id);
+}
+
 function ensureHeartbeat() {
   if (heartbeatInterval) return;
   heartbeatInterval = setInterval(() => {
+    void recheckKioskStreams().catch(() => console.warn("Kiosk stream verification temporarily unavailable"));
     for (const [employeeId, clientSet] of clients) {
       const dead: EmployeeSSEClient[] = [];
       for (const client of clientSet) {
@@ -94,8 +127,8 @@ function ensureHeartbeat() {
   }, 30000);
 }
 
-export function addSSEClient(employeeId: number, res: Response): EmployeeSSEClient {
-  const client: EmployeeSSEClient = { res, employeeId };
+export function addSSEClient(employeeId: number, res: Response, registrationId?: number, legacy = false): EmployeeSSEClient {
+  const client: EmployeeSSEClient = { res, employeeId, registrationId, legacy };
   if (!clients.has(employeeId)) {
     clients.set(employeeId, new Set());
   }

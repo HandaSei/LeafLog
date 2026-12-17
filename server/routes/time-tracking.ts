@@ -168,7 +168,7 @@ export function registerTimeTrackingRoutes(router: Router) {
 
     res.write(`event: connected\ndata: ${JSON.stringify({ employeeId })}\n\n`);
 
-    const client = addSSEClient(employeeId, res);
+    const client = addSSEClient(employeeId, res, req.session.kioskRegistrationId, req.session.kioskAuth === "legacy");
 
     req.on("close", () => {
       removeSSEClient(client);

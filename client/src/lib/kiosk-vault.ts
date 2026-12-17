@@ -39,7 +39,7 @@ export async function matchesPin(pin: string, verifier: PinVerifier) {
 
 // Atomically read or install the first key. Concurrent tabs must not overwrite
 // one another's key. Reopen the store before committing any protected records.
-function accessKey(candidate?: CryptoKey): Promise<CryptoKey> {
+export function accessKey<T extends CryptoKey | CryptoKeyPair>(name: string, candidate?: T): Promise<T | undefined> {
   return new Promise((resolve, reject) => {
     const open = indexedDB.open("leaflog-steepin", 1);
     open.onupgradeneeded = () => open.result.createObjectStore("keys");
@@ -50,9 +50,9 @@ function accessKey(candidate?: CryptoKey): Promise<CryptoKey> {
       try {
         const tx = db.transaction("keys", candidate ? "readwrite" : "readonly");
         const store = tx.objectStore("keys");
-        const request = store.get("offline-v1");
+        const request = store.get(name);
         request.onsuccess = () => {
-          if (!request.result && candidate) store.add(candidate, "offline-v1");
+          if (!request.result && candidate) store.add(candidate, name);
         };
         tx.onabort = () => reject(tx.error);
         tx.oncomplete = () => resolve(request.result ?? candidate);
@@ -69,10 +69,11 @@ let keyPromise: Promise<CryptoKey | null> | undefined;
 export async function deviceKey(): Promise<CryptoKey | null> {
   keyPromise ??= (async () => {
     const candidate = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
-    const stored = await accessKey(candidate);
+    const stored = await accessKey("offline-v1", candidate);
+    if (!stored) return null;
     const test = await seal(stored, "leaflog:test", "ready");
-    const reopened = await accessKey();
-    if (reopened.extractable || await unseal(reopened, "leaflog:test", test) !== "ready") return null;
+    const reopened = await accessKey<CryptoKey>("offline-v1");
+    if (!reopened || reopened.extractable || await unseal(reopened, "leaflog:test", test) !== "ready") return null;
     return reopened;
   })().catch(() => null);
   // Some browser storage implementations can hang instead of rejecting.

@@ -9,6 +9,7 @@ import { format } from "date-fns";
 import type { TimeEntry } from "@shared/schema";
 import type { KioskEmployee as Employee } from "@shared/kiosk-offline";
 import { offlineProtocol } from "@/lib/kiosk-vault";
+import { enrollRestoreKey } from "@/lib/kiosk-identity";
 import { cachedRoster, prepareRoster, verifyOffline } from "@/lib/kiosk-roster";
 import { useAuth } from "@/lib/auth";
 import { getDeviceName, getOrCreateDeviceId } from "@/lib/device";
@@ -139,11 +140,12 @@ type ActionType = "clock-in" | "clock-out" | "break-start" | "break-end";
 const VISIBLE_STATUS_REFRESH_MAX_AGE_MS = 30 * 1000;
 
 export default function SteepInPage() {
+  const { exitSteepIn, isSteepIn, user, kioskSessionReady } = useAuth();
   const { data: authState, isLoading: authLoading } = useQuery<any>({
     queryKey: ["/api/auth/me"],
     queryFn: getQueryFn({ on401: "returnNull" }),
+    enabled: kioskSessionReady,
   });
-  const { exitSteepIn, isSteepIn, user } = useAuth();
   const [, setLocation] = useLocation();
   const [selectedEmployee, setSelectedEmployee] = useState<Employee | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -242,7 +244,7 @@ export default function SteepInPage() {
       const data = await res.json();
       return Array.isArray(data) ? data : [];
     },
-    enabled: isActive && !!ownerId,
+    enabled: isActive && !!ownerId && kioskSessionReady,
     initialData: () => ownerId ? cachedRoster(ownerId) : undefined,
     initialDataUpdatedAt: 0,
     staleTime: 300000,
@@ -258,7 +260,7 @@ export default function SteepInPage() {
   } = useQuery<TimeEntry[]>({
     queryKey: ["/api/steepin/entries", selectedEmployee?.id?.toString() || ""],
     queryFn: getQueryFn({ on401: "returnNull" }),
-    enabled: isActive && !!selectedEmployee,
+    enabled: isActive && !!selectedEmployee && kioskSessionReady,
     initialData: () => {
       if (selectedEmployee && authState?.steepinEntries) {
         return authState.steepinEntries[selectedEmployee.id.toString()];
@@ -282,7 +284,7 @@ export default function SteepInPage() {
   const { data: breakPolicy } = useQuery<BreakPolicy>({
     queryKey: ["/api/settings/break-policy"],
     queryFn: getQueryFn({ on401: "returnNull" }),
-    enabled: isActive,
+    enabled: isActive && kioskSessionReady,
   });
 
   const employeeIds = useMemo(() => employees?.map(e => e.id) ?? [], [employees]);
@@ -290,7 +292,7 @@ export default function SteepInPage() {
   const [pendingCount, setPendingCount] = useState(() => ownerId ? pendingActions(ownerId, employeeIds) : 0);
 
   useEffect(() => {
-    if (!isActive || !ownerId || !employees) return;
+    if (!isActive || !ownerId || !employees || (isOnline && !kioskSessionReady)) return;
     const controller = new AbortController();
     let retry: ReturnType<typeof setTimeout>;
     const prepare = async () => {
@@ -303,7 +305,7 @@ export default function SteepInPage() {
     };
     void prepare();
     return () => { controller.abort(); clearTimeout(retry); };
-  }, [isActive, ownerId, employees, isOnline]);
+  }, [isActive, ownerId, employees, isOnline, kioskSessionReady]);
 
   useEffect(() => {
     if (selectedEmployee) {
@@ -346,7 +348,7 @@ export default function SteepInPage() {
   const prevSelectedEmpRef = useRef<number | null>(null);
 
   const refreshEntriesSafely = useCallback(async (options?: { showVerification?: boolean }) => {
-    if (!selectedEmployee || !isActive) return;
+    if (!selectedEmployee || !isActive || !kioskSessionReady) return;
     if (!navigator.onLine) return;
 
     if (options?.showVerification) {
@@ -358,9 +360,14 @@ export default function SteepInPage() {
     } catch (error) {
       console.debug("[SteepIn] Refresh failed:", error);
     }
-  }, [selectedEmployee, isActive, refetchEntries]);
+  }, [selectedEmployee, isActive, refetchEntries, kioskSessionReady]);
 
   useEffect(() => {
+    if (!kioskSessionReady) {
+      prevSelectedEmpRef.current = null;
+      setStatusVerificationStartedAt(0);
+      return;
+    }
     const empId = selectedEmployee?.id ?? null;
     if (empId && empId !== prevSelectedEmpRef.current) {
       if (isActive && navigator.onLine) {
@@ -375,7 +382,7 @@ export default function SteepInPage() {
       setStatusVerificationStartedAt(0);
     }
     prevSelectedEmpRef.current = empId;
-  }, [selectedEmployee, isActive, refreshEntriesSafely]);
+  }, [selectedEmployee, isActive, kioskSessionReady, refreshEntriesSafely]);
 
   // True only for visible verification windows, not routine background fetches.
   // This still locks actions when data could be stale, without flashing on every
@@ -383,8 +390,8 @@ export default function SteepInPage() {
   const isVerifyingStatus =
     isOnline &&
     !!selectedEmployee &&
-    statusVerificationStartedAt > 0 &&
-    (!entriesUpdatedAt || entriesUpdatedAt < statusVerificationStartedAt);
+    (!kioskSessionReady || (statusVerificationStartedAt > 0 &&
+      (!entriesUpdatedAt || entriesUpdatedAt < statusVerificationStartedAt)));
 
   const handleManualEntriesRefresh = useCallback(async () => {
     setManualEntriesRefreshPending(true);
@@ -424,11 +431,11 @@ export default function SteepInPage() {
         });
       }
     },
-    enabled: isActive && isOnline && !!selectedEmployee,
+    enabled: isActive && isOnline && kioskSessionReady && !!selectedEmployee,
   });
 
   useEffect(() => {
-    if (!isActive || !ownerId || !employees) return;
+    if (!isActive || !ownerId || !employees || (isOnline && !kioskSessionReady)) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
     const syncActions = async () => {
@@ -456,7 +463,7 @@ export default function SteepInPage() {
     };
     void syncActions();
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [isActive, isOnline, ownerId, employeeIds, pendingCount]);
+  }, [isActive, isOnline, ownerId, employeeIds, pendingCount, kioskSessionReady]);
 
   useEffect(() => {
     if (!authLoading && !isActive) {
@@ -475,7 +482,7 @@ export default function SteepInPage() {
   // bootstrap was taken before SteepIn mode was activated).
   const prefetchedFor = useRef<string>("");
   useEffect(() => {
-    if (!isActive || !isOnline || !employees || employees.length === 0) return;
+    if (!isActive || !isOnline || !kioskSessionReady || !employees || employees.length === 0) return;
     const sig = employees.map((e) => e.id).sort().join(",");
     if (sig === prefetchedFor.current) return;
 
@@ -519,16 +526,22 @@ export default function SteepInPage() {
     }
     const id = window.setTimeout(() => { void run(); }, 0);
     return () => window.clearTimeout(id);
-  }, [employees, isActive, isOnline]);
+  }, [employees, isActive, isOnline, kioskSessionReady]);
 
   useEffect(() => {
-    if (!isActive || !isOnline || !ownerId) return;
+    if (!isActive || !isOnline || !ownerId || !kioskSessionReady) return;
 
     const deviceId = getOrCreateDeviceId();
     const deviceName = getDeviceName();
 
     apiRequest("POST", "/api/devices/register", { deviceId, deviceName })
-      .then(() => {
+      .then(async res => {
+        const device = await res.json();
+        if (device.canEnrollRestoreKey && device.ownerAccountId === ownerId) {
+          // Don't block the clock on key storage. Failed enrollment can
+          // retry the next time this device registers or reconnects.
+          void enrollRestoreKey(ownerId, deviceId).catch(() => {});
+        }
         const introKey = "leaflog_steepin_intro_shown";
         if (!localStorage.getItem(introKey)) {
           localStorage.setItem(introKey, "1");
@@ -601,7 +614,7 @@ export default function SteepInPage() {
       document.removeEventListener("visibilitychange", onVisibilityChange);
       stopPolling();
     };
-  }, [isActive, isOnline, ownerId]);
+  }, [isActive, isOnline, ownerId, kioskSessionReady]);
 
   const actionMutation = useMutation({
     networkMode: "always",

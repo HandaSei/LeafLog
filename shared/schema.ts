@@ -276,10 +276,16 @@ export const kioskDevices = pgTable("kiosk_devices", {
   deviceName: text("device_name").notNull().default("Unknown Device"),
   isLocked: boolean("is_locked").notNull().default(false),
   offlineProtected: boolean("offline_protected").notNull().default(false),
+  restorePublicKey: text("restore_public_key"),
   lastSeen: timestamp("last_seen").defaultNow(),
 });
 
-export type KioskDevice = Omit<typeof kioskDevices.$inferSelect, "offlineProtected">;
+export type KioskDevice = Omit<typeof kioskDevices.$inferSelect, "offlineProtected" | "restorePublicKey">;
+
+export const kioskChallenges = pgTable("kiosk_challenges", {
+  digest: text("digest").primaryKey(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+});
 
 export const kioskActionReceipts = pgTable("kiosk_action_receipts", {
   ownerAccountId: integer("owner_account_id").notNull(),
