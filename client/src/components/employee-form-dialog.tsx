@@ -51,8 +51,8 @@ const employeeFormSchema = z.object({
   phone: z.string().optional(),
   role: z.string().optional(),
   department: z.string().optional(),
-  color: z.string().default("#3B82F6"),
-  status: z.string().default("active"),
+  color: z.string(),
+  status: z.string(),
   accessCode: z.string().min(4, "Passcode must be 4–6 digits").max(6, "Passcode must be 4–6 digits").regex(/^[0-9]+$/, "Passcode must be numeric"),
 });
 

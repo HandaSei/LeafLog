@@ -48,11 +48,11 @@ import {
 import { EmployeeAvatar } from "./employee-avatar";
 
 const shiftFormSchema = z.object({
-  employeeId: z.coerce.number().min(1, "Please select an employee"),
+  employeeId: z.number().min(1, "Please select an employee"),
   date: z.string().min(1, "Date is required"),
   startTime: z.string().min(1, "Start time is required"),
   endTime: z.string().min(1, "End time is required"),
-  status: z.string().default("scheduled"),
+  status: z.string(),
   notes: z.string().optional(),
   color: z.string().optional(),
   role: z.string().optional(),
@@ -169,7 +169,7 @@ export function ShiftFormDialog({
 
   useEffect(() => {
     if (!open || isEditing) return;
-    const emp = employees.find(e => e.id === Number(watchedEmployeeId));
+    const emp = employees.find(e => e.id === watchedEmployeeId);
     if (emp?.role) {
       const roleColor = customRoles.find(r => r.name === emp.role)?.color;
       form.setValue("role", emp.role);
@@ -346,7 +346,7 @@ export function ShiftFormDialog({
                     <FormItem>
                       <FormLabel>Assign Employee</FormLabel>
                       <Select
-                        onValueChange={field.onChange}
+                        onValueChange={(value) => field.onChange(Number(value))}
                         value={field.value?.toString()}
                       >
                         <FormControl>
@@ -479,9 +479,9 @@ export function ShiftFormDialog({
                     )}
                   />
                 </div>
-                {open && Number(watchedEmployeeId) > 0 && watchedDate && (
+                {open && watchedEmployeeId > 0 && watchedDate && (
                   <WeeklyProjection
-                    draft={{ ...form.getValues(), employeeId: Number(watchedEmployeeId) }}
+                    draft={form.getValues()}
                     editingId={shift?.id}
                   />
                 )}

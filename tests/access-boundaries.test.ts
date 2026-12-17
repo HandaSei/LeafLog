@@ -3,7 +3,10 @@ import { test } from "node:test";
 import express from "express";
 import { apiOriginGuard } from "../server/api-origin";
 import { kioskEntry, kioskRoster, kioskUser } from "../server/services/kiosk-data";
-import { insertEmployeeSchema, type Account, type Employee, type TimeEntry } from "../shared/schema";
+import {
+  insertEmployeeSchema, insertShiftSchema, registerManagerSchema,
+  type Account, type Employee, type TimeEntry,
+} from "../shared/schema";
 
 test("the kiosk can display status without manager email or previously submitted notes", () => {
   const account = { username: "manager", email: "manager@example.test", password: "private" } as Account;
@@ -19,6 +22,24 @@ test("employee forms cannot set the business owner or sign-in account", () => {
   const expected = { name: submitted.name, role: submitted.role };
   assert.deepEqual(insertEmployeeSchema.parse(submitted), expected);
   assert.deepEqual(insertEmployeeSchema.partial().parse(submitted), expected);
+});
+
+test("employee and shift patches only pass through editable submitted fields", () => {
+  const employee = insertEmployeeSchema.partial();
+  assert.deepEqual(employee.parse({ accessCode: "0123", schedulePosition: 2, archivedAt: null }), { accessCode: "0123" });
+  assert(!employee.safeParse({ accessCode: "12ab" }).success);
+  assert.deepEqual(employee.parse({ paidBreakMinutes: null }), { paidBreakMinutes: null });
+  assert.deepEqual(insertShiftSchema.partial().parse({ notes: null, id: 8 }), { notes: null });
+  const shift = { employeeId: "2", date: "2026-04-02", startTime: "23:00", endTime: "02:00" };
+  assert.deepEqual(insertShiftSchema.parse(shift), { ...shift, employeeId: 2 });
+  assert(!insertShiftSchema.safeParse({ ...shift, employeeId: "" }).success);
+});
+
+test("manager registration defaults only an omitted plan and cannot set privileged fields", () => {
+  const fields = { username: "test", password: "example", email: "manager@example.test", agencyName: "Example" };
+  assert.deepEqual(registerManagerSchema.parse({ ...fields, role: "admin" }), { ...fields, subscriptionTier: "rinse" });
+  assert.equal(registerManagerSchema.parse({ ...fields, subscriptionTier: "gongfu" }).subscriptionTier, "gongfu");
+  assert(!registerManagerSchema.safeParse({ ...fields, subscriptionTier: "ceremony" }).success);
 });
 
 test("kiosk roster includes active workers and offline fields, not personal or payroll details", () => {
