@@ -1,38 +1,16 @@
 import { useState, useEffect, lazy, Suspense } from "react";
 import { useLocation, Link } from "wouter";
-import { LayoutDashboard, Calendar, FileText, Users, MoreHorizontal, Settings2, KeyRound, LogOut, Inbox, MessageSquare, X, ShieldCheck, Bell, CheckCheck, Clock, AlertTriangle, UserCheck } from "lucide-react";
-import { useQuery, useMutation } from "@tanstack/react-query";
-import { apiRequest, queryClient } from "@/lib/queryClient";
+import { LayoutDashboard, Calendar, FileText, Users, MoreHorizontal, Settings2, KeyRound, LogOut, Inbox, MessageSquare, X, ShieldCheck, Bell } from "lucide-react";
+import { NotificationList, useUnreadCount } from "./notification-bell";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useAuth } from "@/lib/auth";
 import { useToast } from "@/hooks/use-toast";
 const AccessCodeDialog = lazy(() => import("./access-code-dialog"));
 const FeedbackDialog = lazy(() => import("./feedback-dialog"));
 const FeedbackPanelDialog = lazy(() => import("./feedback-panel-dialog"));
-import {
-  Sheet,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
-import { Button } from "@/components/ui/button";
-import { formatDistanceToNow } from "date-fns";
-import type { Notification } from "@shared/schema";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 
 const PRIMARY = "#8B9E8B";
-
-const typeIcons: Record<string, typeof Bell> = {
-  "employee-note": MessageSquare,
-  "approval-needed": UserCheck,
-  "employee-late": Clock,
-  "early-clock-out": AlertTriangle,
-};
-
-const typeColors: Record<string, string> = {
-  "employee-note": "#3B82F6",
-  "approval-needed": "#F59E0B",
-  "employee-late": "#EF4444",
-  "early-clock-out": "#F97316",
-};
 
 export function MobileBottomNav() {
   const [location, navigate] = useLocation();
@@ -64,37 +42,8 @@ export function MobileBottomNav() {
     }
   };
 
-  const { data: countData } = useQuery<{ count: number }>({
-    queryKey: ["/api/notifications/unread-count"],
-    enabled: moreOpen || notificationsOpen,
-    refetchInterval: (moreOpen || notificationsOpen) ? 30000 : false,
-  });
-  const unreadCount = countData?.count || 0;
-
-  const { data: notifications = [], isLoading: notificationsLoading } = useQuery<Notification[]>({
-    queryKey: ["/api/notifications"],
-    enabled: notificationsOpen,
-  });
-
-  const markReadMutation = useMutation({
-    mutationFn: async (id: number) => {
-      await apiRequest("PATCH", `/api/notifications/${id}/read`);
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/notifications"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/notifications/unread-count"] });
-    },
-  });
-
-  const markAllReadMutation = useMutation({
-    mutationFn: async () => {
-      await apiRequest("PATCH", "/api/notifications/read-all");
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/notifications"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/notifications/unread-count"] });
-    },
-  });
+  const mobile = useIsMobile();
+  const unreadCount = useUnreadCount(mobile && (isManager || isAdmin));
 
   const mainTabs = [
     { title: "Home", url: "/", icon: LayoutDashboard },
@@ -144,7 +93,12 @@ export function MobileBottomNav() {
             className="flex-1 flex flex-col items-center justify-center gap-0.5 rounded-xl mx-0.5 my-1 transition-colors text-muted-foreground"
             data-testid="mobile-nav-more"
           >
-            <MoreHorizontal className="w-5 h-5" />
+            <span className="relative">
+              <MoreHorizontal className="w-5 h-5" />
+              {unreadCount > 0 && (isAdmin || isManager) && (
+                <span className="absolute -right-2 top-0 h-2 w-2 rounded-full bg-red-500" aria-label="Unread notifications" />
+              )}
+            </span>
             <span className="text-[10px] font-medium">More</span>
           </button>
         </div>
@@ -251,70 +205,10 @@ export function MobileBottomNav() {
         </div>
       )}
 
-      {/* Notifications sheet (mobile) */}
       <Sheet open={notificationsOpen} onOpenChange={setNotificationsOpen}>
-        <SheetContent side="bottom" className="p-0 rounded-t-xl">
-          <SheetHeader className="px-3 py-2 border-b text-left">
-            <SheetTitle className="text-sm font-semibold">Notifications</SheetTitle>
-          </SheetHeader>
-          <div className="max-h-[60vh] overflow-y-auto">
-            {notificationsLoading ? (
-              <div className="p-4 text-center text-sm text-muted-foreground">Loading...</div>
-            ) : notifications.length === 0 ? (
-              <div className="p-6 text-center text-sm text-muted-foreground">No notifications yet</div>
-            ) : (
-              notifications.map((notif) => {
-                const Icon = typeIcons[notif.type] || Bell;
-                const color = typeColors[notif.type] || "#6B7280";
-                return (
-                  <div
-                    key={notif.id}
-                    className={`flex gap-3 px-3 py-2.5 border-b last:border-0 cursor-pointer hover:bg-muted/50 transition-colors ${
-                      !notif.read ? "bg-primary/5" : ""
-                    }`}
-                    onClick={() => {
-                      if (!notif.read) markReadMutation.mutate(notif.id);
-                    }}
-                  >
-                    <div className="flex-shrink-0 mt-0.5">
-                      <div
-                        className="w-7 h-7 rounded-full flex items-center justify-center"
-                        style={{ backgroundColor: `${color}15` }}
-                      >
-                        <Icon className="w-3.5 h-3.5" style={{ color }} />
-                      </div>
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-start justify-between gap-2">
-                        <p className="text-xs font-semibold leading-tight">{notif.title}</p>
-                        {!notif.read && (
-                          <div className="w-2 h-2 rounded-full bg-primary flex-shrink-0 mt-1" />
-                        )}
-                      </div>
-                      <p className="text-[11px] text-muted-foreground mt-0.5 line-clamp-2">{notif.message}</p>
-                      <p className="text-[10px] text-muted-foreground/60 mt-1">
-                        {notif.createdAt ? formatDistanceToNow(new Date(notif.createdAt), { addSuffix: true }) : ""}
-                      </p>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-          {unreadCount > 0 && (
-            <div className="px-3 py-2 border-t">
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-7 text-xs w-full"
-                onClick={() => markAllReadMutation.mutate()}
-                disabled={markAllReadMutation.isPending}
-              >
-                <CheckCheck className="w-3 h-3 mr-1" />
-                Mark all read
-              </Button>
-            </div>
-          )}
+        <SheetContent side="bottom" className="rounded-t-xl p-0 safe-area-bottom">
+          <SheetTitle className="sr-only">Notifications</SheetTitle>
+          <NotificationList mobile onClose={() => setNotificationsOpen(false)} unreadCount={unreadCount} />
         </SheetContent>
       </Sheet>
 

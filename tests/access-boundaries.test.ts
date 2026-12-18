@@ -3,9 +3,10 @@ import { test } from "node:test";
 import express from "express";
 import { apiOriginGuard } from "../server/api-origin";
 import { kioskEntry, kioskRoster, kioskUser } from "../server/services/kiosk-data";
+import { alignNoteWorkdays, notesForPeriod, parseAlertData, parseNoteChange } from "../shared/employee-notes";
 import {
   insertEmployeeSchema, insertShiftSchema, registerManagerSchema,
-  type Account, type Employee, type TimeEntry,
+  type Account, type Employee, type EmployeeNote, type TimeEntry,
 } from "../shared/schema";
 
 test("the kiosk can display status without manager email or previously submitted notes", () => {
@@ -15,6 +16,39 @@ test("the kiosk can display status without manager email or previously submitted
   const entry = { type: "clock-in", notes: "private message" } as TimeEntry;
   assert.deepEqual(kioskEntry(entry), { type: "clock-in", notes: null });
   assert.equal(entry.notes, "private message");
+});
+
+test("employee notes accept one status change, never edits to the original", () => {
+  for (const value of [true, false]) {
+    assert.deepEqual(parseNoteChange({ resolved: value }), { resolved: value });
+    assert.deepEqual(parseNoteChange({ hidden: value }), { hidden: value });
+  }
+  for (const input of [null, [], {}, { hidden: 1 }, { resolved: "false" }, { body: null },
+    { hidden: true, resolved: true }, { resolved: true, body: "replacement" }, { hidden: false, employeeId: 2 }]) {
+    assert.equal(parseNoteChange(input), null);
+  }
+});
+
+test("PDF notes include hidden and resolved originals only for the chosen employee and workdays", () => {
+  const first: EmployeeNote = { id: 1, employeeId: 5, entryId: null, type: "clock-out", body: "Overnight",
+    timestamp: "2026-05-02T02:00:00Z", entryDate: "2026-05-01", hidden: true, resolved: true };
+  const last = { ...first, id: 2, entryDate: "2026-05-10", hidden: false };
+  const notes = [first, last, { ...first, employeeId: 6 }, { ...first, entryDate: "2026-04-30" },
+    { ...last, entryDate: "2026-05-11" }];
+  assert.deepEqual(notesForPeriod(notes, 5, "2026-05-01", "2026-05-10"), [first, last]);
+  const afterMidnight = { ...first, entryId: 7, entryDate: "2026-05-02" };
+  const aligned = alignNoteWorkdays([afterMidnight, first], [{ id: 7, employeeId: 5, date: "2026-05-01" }]);
+  assert.deepEqual(aligned.map(note => note.entryDate), ["2026-05-01", "2026-05-01"]);
+  assert.equal(afterMidnight.entryDate, "2026-05-02");
+});
+
+test("timesheet links accept legacy shift IDs and precise entries, never arbitrary URLs", () => {
+  assert.equal(parseAlertData(null), null);
+  assert.equal(parseAlertData("bad json"), null);
+  assert.equal(parseAlertData('{"employeeId":-1}'), null);
+  assert.equal(parseAlertData('{"employeeId":9,"shiftId":3}')?.shiftId, 3);
+  const data = parseAlertData('{"employeeId":9,"entryId":13,"noteId":2,"entryDate":"2026-05-07","url":"/settings"}');
+  assert.deepEqual(data, { employeeId: 9, entryId: 13, noteId: 2, entryDate: "2026-05-07", shiftId: undefined });
 });
 
 test("employee forms cannot set the business owner or sign-in account", () => {

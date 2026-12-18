@@ -72,18 +72,21 @@ export async function handleKioskAction(body: KioskActionBody, ownerAccountId: n
     return result(400, { message: "Invalid action ID" });
   }
   await autoCloseStaleSession(employeeIdNum);
-  if (!actionId) return recordAction(emp, type, notes, offlineTimestamp, actionTime, defaultStorage, broadcastEntryUpdate);
+  // Even a legacy clock-in without a new note can move a previous clock-out note.
+  if (!actionId && !notes?.trim() && type !== "clock-in") {
+    return recordAction(emp, type, notes, offlineTimestamp, actionTime, defaultStorage, broadcastEntryUpdate);
+  }
 
   const client = await pool.connect();
   const events: Parameters<typeof broadcastEntryUpdate>[] = [];
   try {
     await client.query("BEGIN");
-    const receipt = await client.query(
+    const receipt = actionId && await client.query(
       `INSERT INTO kiosk_action_receipts (owner_account_id, action_id, employee_id, action_type)
        VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING action_id`,
       [ownerAccountId, actionId, employeeIdNum, type],
     );
-    if (!receipt.rows.length) {
+    if (receipt && !receipt.rows.length) {
       const previous = await client.query(
         "SELECT employee_id, action_type FROM kiosk_action_receipts WHERE owner_account_id = $1 AND action_id = $2",
         [ownerAccountId, actionId],
@@ -113,6 +116,28 @@ async function recordAction(
 ): Promise<KioskActionResult> {
   const employeeIdNum = emp.id;
   const connection = storage.connection;
+  let notificationsChanged = false;
+  // Keep an immutable copy even when notifications are disabled or the
+  // time entry is later edited, removed, or converted into an unpaid break.
+  const saveNote = async (entryId: number, entryDate: string, originalId = entryId, notifyNotes?: boolean) => {
+    if (!notes?.trim() || !emp.ownerAccountId) return;
+    const { rows } = await connection.query<{ id: number }>(
+      `INSERT INTO employee_notes (employee_id, entry_key, linked_key, entry_date, timestamp, type, body)
+       SELECT $1, $2, COALESCE(restored_from_id, id), $3, $4, $5, $6
+       FROM time_entries WHERE id = $7 AND employee_id = $1 RETURNING id`,
+      [emp.id, originalId, entryDate, actionTime, type, notes.trim(), entryId],
+    );
+    if (!rows.length) throw new Error("Note entry unavailable");
+    if (notifyNotes ?? (await storage.getNotificationSettings(emp.ownerAccountId)).notifyNotes) {
+      const action = type === "clock-in" ? "clocked in" : type === "clock-out" ? "clocked out" : type === "break-start" ? "started break" : "ended break";
+      await storage.createNotification({
+        accountId: emp.ownerAccountId, type: "employee-note", title: "Employee Note",
+        message: `${emp.name} ${action} with a note.`,
+        data: JSON.stringify({ employeeId: emp.id, entryId, entryDate, noteId: rows[0].id }),
+      });
+      notificationsChanged = true;
+    }
+  };
   let date = format(actionTime, "yyyy-MM-dd");
   let previousTime: Date | undefined;
   if (type !== "clock-in") {
@@ -225,18 +250,27 @@ async function recordAction(
       previousTime = new Date(lastClockOut.timestamp);
       const minutesSince = differenceInMinutes(actionTime, previousTime);
       if (minutesSince < 2) {
+        const previous = await connection.query<{ id: number }>(
+          `SELECT id FROM time_entries WHERE employee_id = $1 AND entry_date = $2 AND type = 'clock-in'
+           AND timestamp <= $3 ORDER BY timestamp DESC, id DESC LIMIT 1`,
+          [emp.id, lastClockOutDate, lastClockOut.timestamp],
+        );
+        const linkedId = previous.rows[0]?.id ?? lastClockOut.id;
+        await saveNote(linkedId, lastClockOutDate, lastClockOut.id);
+        await relinkClockOutNotes(storage, emp.id, lastClockOut.id, linkedId);
         await storage.deleteTimeEntry(lastClockOut.id);
         publish(employeeIdNum, {
           type: "delete",
           timestamp: actionTime.toISOString(),
           source: "auto-reclock",
+          notesChanged: true,
+          notificationsChanged,
           accountId: emp.ownerAccountId ?? undefined,
           date: lastClockOutDate,
         });
         return result(201, { reClockHandled: true, action: "reopen", entryId: lastClockOut.id });
       } else if (minutesSince <= 10) {
-        await storage.deleteTimeEntry(lastClockOut.id);
-        await storage.createTimeEntryManual(
+        const start = await storage.createTimeEntryManual(
           employeeIdNum,
           "break-start",
           lastClockOutDate,
@@ -256,10 +290,15 @@ async function recordAction(
           true,
           "auto-reclock",
         );
+        await saveNote(entry.id, lastClockOutDate);
+        await relinkClockOutNotes(storage, emp.id, lastClockOut.id, start.id);
+        await storage.deleteTimeEntry(lastClockOut.id);
         publish(employeeIdNum, {
           type: "break-end",
           timestamp: actionTime.toISOString(),
           source: "auto-reclock",
+          notesChanged: true,
+          notificationsChanged,
           accountId: emp.ownerAccountId ?? undefined,
           date: lastClockOutDate,
         });
@@ -290,25 +329,12 @@ async function recordAction(
     }
   }
   const entry = (offlineTimestamp || rounding || entryActionTime !== actionTime)
-    ? await storage.createTimeEntryManual(employeeIdNum, type, date, entryActionTime, null, notes || null, false, "employee")
-    : await storage.createTimeEntry(employeeIdNum, type, date, notes || null);
-
-  if (notes && notes.trim() && emp.ownerAccountId) {
-    const settings = await storage.getNotificationSettings(emp.ownerAccountId);
-    if (settings.notifyNotes) {
-      const actionLabel = type === "clock-in" ? "clocked in" : type === "clock-out" ? "clocked out" : type === "break-start" ? "started break" : "ended break";
-      await storage.createNotification({
-        accountId: emp.ownerAccountId,
-        type: "employee-note",
-        title: "Employee Note",
-        message: `${emp.name} ${actionLabel} with note: "${notes.trim()}"`,
-        data: JSON.stringify({ employeeId: emp.id, entryId: entry.id, entryDate: date }),
-      });
-    }
-  }
+    ? await storage.createTimeEntryManual(employeeIdNum, type, date, entryActionTime, null, null, false, "employee")
+    : await storage.createTimeEntry(employeeIdNum, type, date);
 
   if (emp.ownerAccountId) {
     const settings = await storage.getNotificationSettings(emp.ownerAccountId);
+    await saveNote(entry.id, date, entry.id, settings.notifyNotes);
     const tz = settings.timezone || "UTC";
 
     const localMinutesInTz = (d: Date): { minutes: number; dateStr: string } => {
@@ -384,8 +410,9 @@ async function recordAction(
               type: "employee-late",
               title: "Late Clock-In",
               message: `${emp.name} clocked in ${offsetFromStart} minutes after their scheduled shift start (${shift.startTime.slice(0, 5)}).`,
-              data: JSON.stringify({ employeeId: emp.id, shiftId: shift.id }),
+              data: JSON.stringify({ employeeId: emp.id, shiftId: shift.id, entryId: entry.id, entryDate: date }),
             });
+            notificationsChanged = true;
             break;
           }
         }
@@ -425,8 +452,9 @@ async function recordAction(
               type: "early-clock-out",
               title: "Early Clock-Out",
               message: `${emp.name} clocked out ${earlyByMinutes} minutes before their scheduled shift end (${shift.endTime.slice(0, 5)}).`,
-              data: JSON.stringify({ employeeId: emp.id, shiftId: shift.id }),
+              data: JSON.stringify({ employeeId: emp.id, shiftId: shift.id, entryId: entry.id, entryDate: date }),
             });
+            notificationsChanged = true;
             break;
           }
         }
@@ -438,6 +466,8 @@ async function recordAction(
     type: entry.type,
     timestamp: entry.timestamp instanceof Date ? entry.timestamp.toISOString() : String(entry.timestamp),
     source: "employee",
+    notesChanged: !!notes?.trim(),
+    notificationsChanged,
     accountId: emp.ownerAccountId ?? undefined,
     date,
   });
@@ -452,4 +482,14 @@ async function recordAction(
   }
 
   return result(201, { ...kioskEntry(entry), entries: updatedEntries.map(kioskEntry), ...(rounding ? { rounding } : {}) });
+}
+
+async function relinkClockOutNotes(storage: DatabaseStorage, employeeId: number, oldId: number, nextId: number) {
+  await storage.connection.query(
+    `UPDATE employee_notes n SET linked_key = COALESCE(next.restored_from_id, next.id)
+     FROM time_entries prev, time_entries next
+     WHERE prev.id = $1 AND next.id = $2 AND n.employee_id = $3
+       AND n.linked_key = COALESCE(prev.restored_from_id, prev.id)`,
+    [oldId, nextId, employeeId],
+  );
 }

@@ -12,6 +12,7 @@ type StatusConfig = Record<string, { label: string; color: string }>;
 
 type WorkdayCardProps = {
   sessions: EmployeeWorkday[];
+  noteEntryIds: ReadonlySet<number>;
   date: Date;
   statusConfig: StatusConfig;
   approvalRequests: ApprovalRequest[];
@@ -20,6 +21,7 @@ type WorkdayCardProps = {
 
 export function WorkdayCard({
   sessions,
+  noteEntryIds,
   date,
   statusConfig,
   approvalRequests,
@@ -52,7 +54,7 @@ export function WorkdayCard({
                     request.status === "pending"
                   )
                 : false;
-              const hasNotes = workday.entries.some(entry => entry.notes);
+              const hasNotes = workday.entries.some(entry => entry.notes || noteEntryIds.has(entry.id));
 
               return (
                 <button

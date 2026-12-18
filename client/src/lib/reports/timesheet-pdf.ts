@@ -1,5 +1,8 @@
-import { format } from "date-fns";
-import type { Employee, TimeEntry, Shift } from "@shared/schema";
+import { format, parseISO } from "date-fns";
+import type { jsPDF } from "jspdf";
+import type { UserOptions } from "jspdf-autotable";
+import type { Employee, EmployeeNote, TimeEntry, Shift } from "@shared/schema";
+import { noteActionLabel, notesForPeriod } from "@shared/employee-notes";
 import {
   buildWorkdaysForRange,
   formatHoursDecimal,
@@ -7,6 +10,67 @@ import {
   shiftMinutes,
   type EmployeeWorkday,
 } from "@/lib/timesheets/session-engine";
+
+// Helvetica cannot encode all employee languages. Only those cells use the
+// browser's local fonts. AutoTable still measures and paginates their lines.
+function noteTextHooks(doc: jsPDF): Pick<UserOptions, "didParseCell" | "willDrawCell" | "didDrawCell"> {
+  const scale = 3;
+  const pixelsPerUnit = doc.internal.scaleFactor * scale;
+  let context: CanvasRenderingContext2D | null = null;
+  let lines: string[] | undefined;
+  return {
+    didParseCell({ cell, column, section }) {
+      if (section !== "body" || column.index !== 2 || !/[^\x00-\xff]/.test(String(cell.raw))) return;
+      context ??= document.createElement("canvas").getContext("2d");
+      if (!context) throw new Error("Cannot render the characters in an employee note on this device.");
+      const ctx = context;
+      cell.styles.overflow = (text, width) => {
+        ctx.font = cell.styles.fontSize * scale + "px Arial, sans-serif";
+        const wrapped: string[] = [];
+        for (const paragraph of Array.isArray(text) ? text : [text]) {
+          let line = "";
+          for (const word of paragraph.split(/(\s+)/)) {
+            if (line && ctx.measureText(line + word).width > width * pixelsPerUnit) {
+              wrapped.push(line);
+              line = "";
+            }
+            if (ctx.measureText(word).width > width * pixelsPerUnit) {
+              for (const char of word) {
+                if (line && ctx.measureText(line + char).width > width * pixelsPerUnit) {
+                  wrapped.push(line);
+                  line = "";
+                }
+                line += char;
+              }
+            } else line += word;
+          }
+          wrapped.push(line);
+        }
+        return wrapped;
+      };
+    },
+    willDrawCell({ cell }) {
+      if (typeof cell.styles.overflow !== "function") return;
+      lines = cell.text;
+      cell.text = [];
+    },
+    didDrawCell({ cell }) {
+      if (!context || !lines?.length) return;
+      const { canvas } = context;
+      const size = cell.styles.fontSize * scale;
+      const leading = size * doc.getLineHeightFactor();
+      const width = cell.width - cell.padding("horizontal");
+      canvas.width = Math.ceil(width * pixelsPerUnit);
+      canvas.height = Math.ceil(leading * lines.length);
+      context.font = size + "px Arial, sans-serif";
+      context.fillStyle = "#232323";
+      lines.forEach((text, i) => context!.fillText(text, 0, leading * i + size * 0.9));
+      doc.addImage(canvas, "PNG", cell.x + cell.padding("left"), cell.y + cell.padding("top"),
+        width, canvas.height / pixelsPerUnit, undefined, "FAST");
+      lines = undefined;
+    },
+  };
+}
 
 export async function exportTimesheetPDF(
   rangeStart: Date,
@@ -19,6 +83,7 @@ export async function exportTimesheetPDF(
   options?: {
     showScheduledComparison?: boolean;
     shifts?: Shift[];
+    employeeNotes?: EmployeeNote[];
   }
 ) {
   const jspdf = await import("jspdf");
@@ -45,7 +110,7 @@ export async function exportTimesheetPDF(
 
   type EmpSummary = {
     name: string;
-    daysWorked: number;
+    shiftCount: number;
     netMinutes: number;
     unpaidMinutes: number;
     totalLateMinutes: number;
@@ -227,14 +292,20 @@ export async function exportTimesheetPDF(
         },
       ])
     );
+    const shiftCount = empWorkdaysByDate.reduce((count, day) => count + day.sessions.length, 0);
     const footerCells: any[] = [
-      { content: `Total: ${empWorkdaysByDate.length} shift${empWorkdaysByDate.length !== 1 ? "s" : ""}`, colSpan: 3 + (hasUnpaid ? 1 : 0) + (showScheduled ? 2 : 0), styles: { halign: "right", fontStyle: "bold" } },
+      { content: `Total: ${shiftCount} shift${shiftCount !== 1 ? "s" : ""}`, colSpan: 3 + (hasUnpaid ? 1 : 0) + (showScheduled ? 2 : 0), styles: { halign: "right", fontStyle: "bold" } },
       { content: totalHoursStr, styles: { halign: "right", fontStyle: "bold" } },
     ];
 
-    // Track which PDF pages this employee's table spans, for sheet numbering
+    // The notes and hours tables can share a page.
     const empRenderedPages: number[] = [];
-    let empSheetCount = 0;
+    const trackPage = () => {
+      const page = doc.getCurrentPageInfo().pageNumber;
+      if (empRenderedPages.includes(page)) return;
+      empRenderedPages.push(page);
+      if (empRenderedPages.length > 1) drawContinuationHeader(empLabel);
+    };
 
     autoTable(doc, {
       startY: hasPaidBreakNote ? 32 : 26,
@@ -248,17 +319,34 @@ export async function exportTimesheetPDF(
       styles: { fontSize: 10, cellPadding: { top: 1.7, right: 1.8, bottom: 1.7, left: 1.8 }, lineWidth: 0.1, lineColor: LINE, valign: "middle", overflow: "linebreak" },
       columnStyles: timesheetColumnStyles,
       tableWidth: reportTableWidth,
-      didDrawPage: () => {
-        empSheetCount++;
-        const curPage = (doc.internal as any).getCurrentPageInfo().pageNumber;
-        empRenderedPages.push(curPage);
-        if (empSheetCount > 1) {
-          drawContinuationHeader(empLabel);
-        }
-      },
+      didDrawPage: trackPage,
     });
 
+    // Include original notes even for incomplete or subsequently removed punches.
+    const notes = notesForPeriod(options?.employeeNotes ?? [], emp.id, format(rangeStart, "yyyy-MM-dd"), format(rangeEnd, "yyyy-MM-dd"));
+    if (notes.length) {
+      const lastY = (doc as typeof doc & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
+      autoTable(doc, {
+        startY: lastY + 5,
+        margin: { top: 22, right: pageMargin, bottom: 8, left: pageMargin },
+        head: [["Workday", "Action", "Employee notes", "Status"]],
+        body: notes.map(note => [
+          format(parseISO(note.entryDate), "EEE, MMM d"),
+          noteActionLabel(note.type) + " " + format(new Date(note.timestamp), "HH:mm"),
+          note.body,
+          (note.resolved ? "Resolved" : "Open") + (note.hidden ? "\nHidden" : ""),
+        ]),
+        rowPageBreak: "avoid",
+        headStyles: { fillColor: TEA, textColor: 255, fontStyle: "bold" },
+        styles: { fontSize: 10, cellPadding: 1.8, lineWidth: 0.1, lineColor: LINE, overflow: "linebreak", textColor: INK },
+        columnStyles: { 0: { cellWidth: 29 }, 1: { cellWidth: 36 }, 3: { cellWidth: 23 } },
+        ...noteTextHooks(doc),
+        didDrawPage: trackPage,
+      });
+    }
+
     // Go back and stamp "Sheet X of N" on every page for this employee (only if multi-page)
+    const empSheetCount = empRenderedPages.length;
     if (empSheetCount > 1) {
       empRenderedPages.forEach((pageNum, idx) => {
         doc.setPage(pageNum);
@@ -273,7 +361,7 @@ export async function exportTimesheetPDF(
 
     summaries.push({
       name: emp.name,
-      daysWorked: empWorkdaysByDate.length,
+      shiftCount,
       netMinutes: Math.round(empNetHoursDisplay * 60),
       unpaidMinutes: Math.round(empUnpaidHoursDisplay * 60),
       totalLateMinutes: empLateMinutes,
@@ -294,14 +382,14 @@ export async function exportTimesheetPDF(
     doc.setFont("helvetica", "normal");
     doc.setTextColor(...MUTED);
     doc.text(rangeLabel, pageWidth - pageMargin, 10, { align: "right" });
-    doc.text(`${selectedEmps.length} employees - ${summaries.reduce((s, e) => s + e.daysWorked, 0)} total shifts`, pageMargin, 15);
+    doc.text(`${selectedEmps.length} employees - ${summaries.reduce((s, e) => s + e.shiftCount, 0)} total shifts`, pageMargin, 15);
 
     const grandHours = parseFloat(summaries.reduce((s, e) => s + e.netHoursDisplay, 0).toFixed(2));
     const grandUnpaid = summaries.reduce((s, e) => s + e.unpaidMinutes, 0);
 
     const summaryRows = summaries.map(s => [
       s.name,
-      String(s.daysWorked),
+      String(s.shiftCount),
       s.netHoursDisplay.toFixed(2) + " h",
       ...(hasUnpaid ? [s.unpaidMinutes > 0 ? `-${formatMinutes(s.unpaidMinutes)}` : "-"] : []),
       ...(showScheduled ? [
@@ -312,10 +400,11 @@ export async function exportTimesheetPDF(
 
     const summaryHead = [["Employee", "Shifts", "Total Hours", ...(hasUnpaid ? ["Unpaid Break"] : []), ...(showScheduled ? ["Total Late", "Over / Under"] : [])]];
 
-    const summaryFootColSpan = 2 + (hasUnpaid ? 1 : 0) + (showScheduled ? 2 : 0);
     const summaryFoot: any[][] = [[
-      { content: "Grand Total", colSpan: summaryFootColSpan, styles: { halign: "right", fontStyle: "bold" } },
-      { content: grandHours.toFixed(2) + " h", styles: { fontStyle: "bold" } },
+      { content: "Grand Total", colSpan: 2, styles: { halign: "right", fontStyle: "bold" } },
+      { content: grandHours.toFixed(2) + " h", styles: { halign: "right", fontStyle: "bold" } },
+      ...(hasUnpaid ? [`-${formatMinutes(grandUnpaid)}`] : []),
+      ...(showScheduled ? ["", ""] : []),
     ]];
     const summaryTableWidth = pageWidth - pageMargin * 2;
     const summaryColumns = [
@@ -344,6 +433,7 @@ export async function exportTimesheetPDF(
       head: summaryHead,
       body: summaryRows,
       foot: summaryFoot,
+      showFoot: "lastPage",
       headStyles: { fillColor: TEA, textColor: 255, fontStyle: "bold", fontSize: 9.8, lineWidth: 0.1, lineColor: [135, 162, 135] },
       footStyles: { fillColor: HEADER_BG, textColor: INK, fontStyle: "bold", fontSize: 9.8, lineWidth: 0.1, lineColor: LINE },
       styles: { fontSize: 9.8, cellPadding: { top: 1.6, right: 1.8, bottom: 1.6, left: 1.8 }, lineWidth: 0.1, lineColor: LINE, valign: "middle" },

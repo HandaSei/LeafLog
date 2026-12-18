@@ -22,6 +22,8 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { EmployeeAvatar } from "@/components/employee-avatar";
 import { WorkdayCard } from "@/components/timesheets/workday-card";
+import { EmployeeNotes, fetchEmployeeNotes } from "@/components/timesheets/employee-notes";
+import { alignNoteWorkdays, type TimesheetTarget } from "@shared/employee-notes";
 import { TimeInput, TimeRangeInput, ClockPickerDialog } from "@/components/time-input";
 import { DateInput } from "@/components/date-input";
 import CsvImporter from "@/components/csv-importer";
@@ -72,7 +74,9 @@ export default function Timesheets() {
   const today = useToday();
   const todayKey = toDateKey(today);
   const previousTodayKeyRef = useRef(todayKey);
-  const navigation = useHistoryState<{ openToday?: boolean } | null>();
+  const navigation = useHistoryState<{ openToday?: boolean; timesheetTarget?: TimesheetTarget } | null>();
+  const [pendingTarget, setPendingTarget] = useState<TimesheetTarget | null>(null);
+  const [focusedNote, setFocusedNote] = useState<number>();
   const [viewMode, setViewMode] = useState<"week" | "month">("week");
   const [selectedWeek, setSelectedWeek] = useState(() => getWeekStart(today));
   const [selectedDay, setSelectedDay] = useState(today);
@@ -142,6 +146,7 @@ export default function Timesheets() {
   const [exportStartDate, setExportStartDate] = useState(() => format(startOfMonth(today), "yyyy-MM-dd"));
   const [exportEndDate, setExportEndDate] = useState(() => todayKey);
   const [exportShowScheduled, setExportShowScheduled] = useState(false);
+  const [exportShowNotes, setExportShowNotes] = useState(false);
   const [csvImporterOpen, setCsvImporterOpen] = useState(false);
   const [reopenGapDialog, setReopenGapDialog] = useState<{ clockOutEntry: TimeEntry; gapMinutes: number; employeeId: number; clockOutDate: string } | null>(null);
   const { toast } = useToast();
@@ -168,6 +173,12 @@ export default function Timesheets() {
     },
   });
   const { data: breakPolicy } = useQuery<{ paidBreakMinutes: number | null; maxBreakMinutes: number | null }>({ queryKey: ["/api/settings/break-policy"] });
+  const notesQuery = useQuery({
+    queryKey: ["/api/employee-notes", entriesFrom, entriesTo],
+    queryFn: () => fetchEmployeeNotes(entriesFrom, entriesTo),
+  });
+  const noteEntryIds = useMemo(() => new Set(notesQuery.data?.flatMap(note =>
+    note.hidden || !note.entryId ? [] : [note.entryId])), [notesQuery.data]);
   const paidBreakMinutes = breakPolicy?.paidBreakMinutes ?? null;
   const { data: approvalRequests = [] } = useQuery<ApprovalRequest[]>({ queryKey: ["/api/approval-requests"] });
 
@@ -286,14 +297,24 @@ export default function Timesheets() {
 
   // A second tap on the active tab is a navigation too, but doesn't remount this page.
   useEffect(() => {
-    if (!navigation?.openToday) return;
-    const now = new Date();
+    const target = navigation?.timesheetTarget;
+    if (!navigation?.openToday && !target) return;
+    const now = target ? parseISO(target.date) : new Date();
+    setPendingTarget(target ?? null);
+    setFocusedNote(undefined);
+    setSelectedWorkday(null);
+    if (target) {
+      setSelectedRole("all");
+      setEmployeeSearch("");
+      // The target belongs to this click only. A reload should start on today.
+      setLocation("/timesheets", { replace: true });
+    }
     setViewMode("week");
     setSelectedWeek(getWeekStart(now));
     setSelectedDay(now);
     setSelectedMonth(startOfMonth(now));
     setViewingDate(null);
-  }, [navigation]);
+  }, [navigation, setLocation]);
 
   useEffect(() => {
     if (addingTimesheet) return;
@@ -360,6 +381,8 @@ export default function Timesheets() {
   });
 
   const setViewingWorkdayManual = (wd: EmployeeWorkday, date: Date) => {
+    setFocusedNote(undefined);
+    setPendingTarget(null);
     setSelectedWorkday(wd);
     setViewingDate(date);
   };
@@ -368,6 +391,41 @@ export default function Timesheets() {
 
   const isInitialTimesheetLoading = empsLoading || entriesLoading;
   const isTimesheetUpdating = !isInitialTimesheetLoading && (empsFetching || entriesFetching);
+
+  // Match the punch, not just the employee: a day may contain several shifts.
+  // Consume the target once so background refreshes never reopen a dialog.
+  useEffect(() => {
+    if (!pendingTarget || empsFetching || entriesFetching || isInitialTimesheetLoading) return;
+    if (viewMode !== "week" || pendingTarget.date !== toDateKey(selectedDay)) {
+      setPendingTarget(null);
+      return;
+    }
+    const linked = employeeEntriesById.get(pendingTarget.employeeId)?.find(entry => entry.id === pendingTarget.entryId);
+    if (linked && toEntryDateString(linked.date) !== pendingTarget.date) {
+      const date = toEntryDateString(linked.date);
+      const day = parseISO(date);
+      setSelectedWeek(getWeekStart(day));
+      setSelectedMonth(startOfMonth(day));
+      setSelectedDay(day);
+      setPendingTarget({ ...pendingTarget, date });
+      return;
+    }
+    setPendingTarget(null);
+    const matches = workdays.filter(w => w.employee.id === pendingTarget.employeeId);
+    const match = pendingTarget.entryId
+      ? matches.find(w => w.entries.some(e => e.id === pendingTarget.entryId))
+      : matches.length === 1 ? matches[0] : undefined;
+    if (match) {
+      setViewingDate(selectedDay);
+      setSelectedWorkday(match);
+      setFocusedNote(pendingTarget.noteId);
+    } else if (!pendingTarget.entryId && matches.length > 1) {
+      setEmployeeSearch(matches[0].employee.name);
+      toast({ title: "Multiple shifts on this day", description: "This older alert does not identify a specific shift." });
+    } else {
+      toast({ title: "No matching timesheet", description: "The original shift could not be found for this day." });
+    }
+  }, [pendingTarget, empsFetching, entriesFetching, isInitialTimesheetLoading, viewMode, selectedDay, employeeEntriesById, workdays, toast]);
 
   const statusConfig: Record<string, { label: string; color: string }> = {
     working: { label: "Working", color: "#10B981" },
@@ -991,15 +1049,20 @@ export default function Timesheets() {
     await doAdd(clockOutTimestamp);
   };
 
+  const selectedExportIds = useMemo(() => {
+    const selected = new Set(exportSelectedEmployeeIds);
+    return visibleEmployees.filter(emp => selected.has(emp.id)).map(emp => emp.id);
+  }, [visibleEmployees, exportSelectedEmployeeIds]);
   const handleExportPDF = async () => {
-    if (exportSelectedEmployeeIds.length === 0) {
+    if (selectedExportIds.length === 0) {
       toast({ title: "Error", description: "Please select at least one employee", variant: "destructive" });
       return;
     }
     setIsExporting(true);
     try {
-      const start = new Date(exportStartDate);
-      const end = new Date(exportEndDate);
+      const start = parseISO(exportStartDate);
+      const end = parseISO(exportEndDate);
+      if (!Number.isFinite(+start) || !Number.isFinite(+end) || start > end) throw new Error("Choose a valid date range.");
       const startStr = format(start, "yyyy-MM-dd");
       const endStr = format(end, "yyyy-MM-dd");
       const queryStartStr = format(addDays(start, -1), "yyyy-MM-dd");
@@ -1015,8 +1078,11 @@ export default function Timesheets() {
         shiftsData = await res.json();
       }
 
-      await exportTimesheetPDF(start, end, rangeLabel, exportEntries, visibleEmployees, exportSelectedEmployeeIds, paidBreakMinutes, {
+      await exportTimesheetPDF(start, end, rangeLabel, exportEntries, visibleEmployees, selectedExportIds, paidBreakMinutes, {
         showScheduledComparison: exportShowScheduled,
+        employeeNotes: exportShowNotes
+          ? alignNoteWorkdays(await fetchEmployeeNotes(queryStartStr, queryEndStr), exportEntries)
+          : undefined,
         shifts: shiftsData,
       });
       setExportDialogOpen(false);
@@ -1082,7 +1148,8 @@ export default function Timesheets() {
                 size="sm"
                 className="h-8 px-3 text-xs font-semibold gap-1.5"
                 onClick={() => {
-                  setExportSelectedEmployeeIds(employees.map(e => e.id));
+                  setExportSelectedEmployeeIds(visibleEmployees.map(e => e.id));
+                  setExportShowNotes(false);
                   setExportDialogOpen(true);
                 }}
                 data-testid="button-export-pdf"
@@ -1207,6 +1274,7 @@ export default function Timesheets() {
                 <WorkdayCard
                   key={employeeId}
                   sessions={sessions}
+                  noteEntryIds={noteEntryIds}
                   date={selectedDay}
                   statusConfig={statusConfig}
                   approvalRequests={approvalRequests}
@@ -1236,6 +1304,7 @@ export default function Timesheets() {
                     <WorkdayCard
                       key={employeeId}
                       sessions={sessions}
+                      noteEntryIds={noteEntryIds}
                       date={date}
                       statusConfig={statusConfig}
                       approvalRequests={approvalRequests}
@@ -1263,14 +1332,13 @@ export default function Timesheets() {
 
       {/* Export PDF Dialog */}
       <Dialog open={exportDialogOpen} onOpenChange={setExportDialogOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              Export Timesheet PDF
-              <Badge variant="secondary" className="text-[10px] px-1.5 py-0 font-medium tracking-wide">Experimental</Badge>
-            </DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4 py-2">
+        <DialogContent className="max-w-md" fixedHeader={
+          <DialogTitle className="flex flex-wrap items-center gap-2">
+            Export Timesheet PDF
+            <Badge variant="secondary" className="text-[10px] px-1.5 py-0 font-medium tracking-wide">Experimental</Badge>
+          </DialogTitle>
+        }>
+          <div className="min-h-0 space-y-4 overflow-y-auto overscroll-contain p-4 sm:px-6">
             <div className="space-y-2">
               <Label>Time Period</Label>
               <div className="grid grid-cols-2 gap-2">
@@ -1301,50 +1369,45 @@ export default function Timesheets() {
                   size="sm"
                   className="h-auto min-h-0 p-0 text-[11px] text-primary hover:bg-transparent hover:underline"
                   onClick={() => setExportSelectedEmployeeIds(
-                    exportSelectedEmployeeIds.length === visibleEmployees.length
+                    selectedExportIds.length === visibleEmployees.length
                       ? []
                       : visibleEmployees.map(e => e.id)
                   )}
                   data-testid="button-export-select-all"
                 >
-                  {exportSelectedEmployeeIds.length === visibleEmployees.length ? "Deselect All" : "Select All"}
+                  {selectedExportIds.length === visibleEmployees.length ? "Deselect All" : "Select All"}
                 </Button>
               </div>
               <div className="max-h-44 overflow-auto border rounded-md p-2 space-y-0.5">
                 {[...visibleEmployees]
                   .sort((a, b) => a.name.localeCompare(b.name))
                   .map(emp => (
-                    <div 
-                      key={emp.id} 
-                      className="flex items-center gap-2 p-1.5 rounded-sm hover:bg-muted/50 transition-colors cursor-pointer"
-                      onClick={() => toggleExportEmployee(emp.id)}
+                    <Label
+                      key={emp.id}
+                      htmlFor={`export-emp-${emp.id}`}
+                      className="flex cursor-pointer items-center gap-2 rounded-sm p-1.5 text-xs font-normal transition-colors hover:bg-muted/50"
                       data-testid={`export-emp-${emp.id}`}
                     >
-                      <Checkbox 
-                        checked={exportSelectedEmployeeIds.includes(emp.id)} 
+                      <Checkbox
+                        checked={exportSelectedEmployeeIds.includes(emp.id)}
                         onCheckedChange={() => toggleExportEmployee(emp.id)}
                         id={`export-emp-${emp.id}`}
                       />
-                      <Label 
-                        htmlFor={`export-emp-${emp.id}`} 
-                        className="text-xs font-normal cursor-pointer flex-1"
-                      >
-                        {emp.name}
-                      </Label>
-                    </div>
+                      <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{emp.name}</span>
+                    </Label>
                   ))}
               </div>
-              {exportSelectedEmployeeIds.length === 0 && (
+              {selectedExportIds.length === 0 && (
                 <p className="text-[11px] text-muted-foreground">No employees selected - select at least one.</p>
               )}
-              {exportSelectedEmployeeIds.length > 1 && (
+              {selectedExportIds.length > 1 && (
                 <p className="text-[11px] text-muted-foreground">Each employee will get their own page, followed by a summary.</p>
               )}
             </div>
 
             <div className="space-y-2">
               <div className="flex items-center justify-between mb-0.5">
-                <Label className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Optional Columns</Label>
+                <Label className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Report options</Label>
                 <Badge variant="outline" className="text-[9px] px-1.5 py-0">off by default</Badge>
               </div>
               <div className="rounded-md border p-3 space-y-3">
@@ -1359,13 +1422,21 @@ export default function Timesheets() {
                     data-testid="toggle-export-scheduled"
                   />
                 </div>
+                <div className="flex items-center justify-between gap-3 border-t pt-3">
+                  <Label htmlFor="export-employee-notes" className="min-w-0 cursor-pointer text-sm">
+                    Include employee notes
+                    <span className="mt-1 block text-xs font-normal text-muted-foreground">Includes original notes, even if resolved or hidden. Manager notes stay private.</span>
+                  </Label>
+                  <Switch id="export-employee-notes" checked={exportShowNotes} onCheckedChange={setExportShowNotes}
+                    data-testid="toggle-export-employee-notes" />
+                </div>
               </div>
             </div>
           </div>
-          <div className="flex justify-end pt-2">
-            <Button 
-              onClick={handleExportPDF} 
-              disabled={isExporting || exportSelectedEmployeeIds.length === 0}
+          <div className="flex shrink-0 justify-end border-t px-4 py-3 sm:px-6">
+            <Button
+              onClick={handleExportPDF}
+              disabled={isExporting || selectedExportIds.length === 0}
               className="w-full sm:w-auto px-8 gap-2"
               data-testid="button-export-pdf-download"
             >
@@ -1381,6 +1452,7 @@ export default function Timesheets() {
         if (!open) {
           setSelectedWorkday(null); 
           setViewingDate(null); 
+          setFocusedNote(undefined);
           setNoteEditor(null);
           setConfirmDelete(false);
           setDeletingClockOut(null);
@@ -1695,6 +1767,8 @@ export default function Timesheets() {
 
                 {(() => {
                   const noteEntries = dayEntries.filter(e => e.notes);
+                  const employeeNotes = notesQuery.data?.filter(note => note.employeeId === emp.id &&
+                    dayEntries.some(e => e.id === note.entryId)) ?? [];
                   const addNoteTarget =
                     dayEntries.find(e => e.type === "clock-in" && !e.notes) ||
                     dayEntries.find(e => !e.notes);
@@ -1720,10 +1794,12 @@ export default function Timesheets() {
                             disabled={updateEntryMutation.isPending}
                             data-testid="button-add-timesheet-note"
                           >
-                            <Plus className="w-3 h-3 mr-1" /> {noteEntries.length > 0 ? "Add" : "Add Note"}
+                            <Plus className="w-3 h-3 mr-1" /> Add manager note
                           </Button>
                         )}
                       </div>
+                      {notesQuery.isError && <Button variant="outline" size="sm" onClick={() => notesQuery.refetch()}>Retry employee notes</Button>}
+                      <EmployeeNotes notes={employeeNotes} focusId={focusedNote} />
                       {noteEditor && dayEntries.some(e => e.id === noteEditor.entry.id) && (
                         <div className="mb-3 space-y-2 rounded border border-blue-200/70 dark:border-blue-800/70 bg-background/70 p-2">
                           <Textarea
@@ -1743,7 +1819,7 @@ export default function Timesheets() {
                           </div>
                         </div>
                       )}
-                      {noteEntries.length === 0 ? (
+                      {!noteEntries.length && !employeeNotes.length && !noteEditor && notesQuery.isSuccess ? (
                         <p className="text-xs text-muted-foreground">No notes yet.</p>
                       ) : (
                         <div className="space-y-2">
@@ -1751,7 +1827,7 @@ export default function Timesheets() {
                             <div key={e.id} className="rounded border border-blue-200/70 dark:border-blue-800/70 bg-background/60 p-2 text-xs" data-testid={`note-entry-${e.id}`}>
                               <div className="flex items-start justify-between gap-2">
                                 <div className="min-w-0">
-                                  <span className="font-medium text-blue-600 dark:text-blue-400">{typeLabel(e.type)}</span>
+                                  <span className="font-medium text-blue-600 dark:text-blue-400">{e.source === "auto-close" ? "Automatic" : "Manager"} · {typeLabel(e.type)}</span>
                                   <p className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">{e.notes}</p>
                                 </div>
                                 <div className="flex shrink-0 items-center gap-1">
@@ -1760,6 +1836,7 @@ export default function Timesheets() {
                                     size="icon"
                                     className="h-6 w-6"
                                     onClick={() => setNoteEditor({ entry: e, value: e.notes || "" })}
+                                    aria-label="Edit manager note" title="Edit manager note"
                                     disabled={updateEntryMutation.isPending}
                                     data-testid={`button-edit-note-${e.id}`}
                                   >
@@ -1770,6 +1847,7 @@ export default function Timesheets() {
                                     size="icon"
                                     className="h-6 w-6 text-destructive"
                                     onClick={() => handleDeleteNote(e)}
+                                    aria-label="Delete manager note" title="Delete manager note"
                                     disabled={updateEntryMutation.isPending}
                                     data-testid={`button-delete-note-${e.id}`}
                                   >

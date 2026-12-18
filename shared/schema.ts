@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgTable, text, integer, date, time, timestamp, boolean, numeric, primaryKey } from "drizzle-orm/pg-core";
+import { pgTable, text, integer, date, time, timestamp, boolean, numeric, primaryKey, index, uniqueIndex } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 import type { SubscriptionStatus, SubscriptionTierId } from "./subscription";
@@ -130,7 +130,32 @@ export const timeEntries = pgTable("time_entries", {
   notes: text("notes"),
   isUnpaid: boolean("is_unpaid").notNull().default(false),
   source: text("source").notNull().default("employee"),
+  restoredFromId: integer("restored_from_id"),
+}, table => [
+  index("time_entries_restored_idx").on(table.restoredFromId).where(sql`${table.restoredFromId} IS NOT NULL`),
+]);
+
+export const leaflogMigrations = pgTable("leaflog_migrations", {
+  name: text("name").primaryKey(),
 });
+
+// The original text belongs to the employee, not to the editable punch.
+// entryKey identifies the original punch even after a backup assigns new IDs.
+export const employeeNotes = pgTable("employee_notes", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  employeeId: integer("employee_id").notNull().references(() => employees.id, { onDelete: "cascade" }),
+  entryKey: integer("entry_key").notNull(),
+  linkedKey: integer("linked_key").notNull(),
+  entryDate: date("entry_date").notNull(),
+  timestamp: timestamp("timestamp").notNull(),
+  type: text("type").notNull(),
+  body: text("body").notNull(),
+  resolved: boolean("resolved").notNull().default(false),
+  hidden: boolean("hidden").notNull().default(false),
+}, table => [
+  uniqueIndex("employee_notes_origin_idx").on(table.employeeId, table.entryKey, table.type),
+  index("employee_notes_date_idx").on(table.employeeId, table.entryDate),
+]);
 
 export const approvalRequests = pgTable("approval_requests", {
   id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
@@ -301,10 +326,11 @@ export const timesheetBackups = pgTable("timesheet_backups", {
   label: text("label").notNull(),
   entryCount: integer("entry_count").notNull().default(0),
   snapshot: text("snapshot").notNull(),
+  notesSnapshot: text("notes_snapshot"),
   createdAt: timestamp("created_at").defaultNow(),
 });
 
-export type TimesheetBackup = typeof timesheetBackups.$inferSelect;
+export type TimesheetBackup = Omit<typeof timesheetBackups.$inferSelect, "notesSnapshot">;
 
 export const feedback = pgTable("feedback", {
   id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
@@ -324,7 +350,11 @@ export type InsertEmployee = z.infer<typeof insertEmployeeSchema>;
 export type Shift = typeof shifts.$inferSelect;
 export type InsertShift = z.infer<typeof insertShiftSchema>;
 export type AccessCode = typeof accessCodes.$inferSelect;
-export type TimeEntry = typeof timeEntries.$inferSelect;
+export type TimeEntry = Omit<typeof timeEntries.$inferSelect, "restoredFromId">;
+export type EmployeeNote = Omit<typeof employeeNotes.$inferSelect, "entryKey" | "linkedKey" | "timestamp"> & {
+  entryId: number | null;
+  timestamp: string;
+};
 export type CustomRole = typeof customRoles.$inferSelect;
 export type ApprovalRequest = typeof approvalRequests.$inferSelect;
 export type Notification = typeof notifications.$inferSelect;

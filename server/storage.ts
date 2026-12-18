@@ -14,6 +14,7 @@ import {
 } from "@shared/schema";
 import { getOpenSessionDateFromEntries } from "@shared/timekeeping";
 import { sameOrder, type ScheduleOrderChange } from "@shared/schedule-order";
+import { backfillPunchNotes } from "./services/time-tracking/employee-notes";
 
 type KioskDeviceStatus = Pick<typeof kioskDevices.$inferSelect, "isLocked" | "offlineProtected"> & Pick<Account,
   "steepinThemeMode" | "steepinDayTheme" | "steepinNightTheme" | "steepinDayStartHour" | "steepinNightStartHour"
@@ -115,6 +116,7 @@ type TimesheetBackupSummaryRow = Omit<TimesheetBackupRow, "snapshot">;
 
 type TimesheetBackupEntry = Omit<TimeEntryRow, "timestamp"> & {
   timestamp: Date | string;
+  restored_from_id?: number | null;
 };
 
 type AccountSummaryRow = Pick<
@@ -293,7 +295,7 @@ export interface IStorage {
   updateApprovalRequest(id: number, data: Partial<ApprovalRequest>, ownerAccountId?: number): Promise<ApprovalRequest | undefined>;
 
   createNotification(data: { accountId: number; type: string; title: string; message: string; data?: string }): Promise<Notification>;
-  getNotificationsByAccount(accountId: number, limit?: number): Promise<Notification[]>;
+  getNotificationsByAccount(accountId: number, limit?: number, unread?: boolean): Promise<Notification[]>;
   getUnreadNotificationCount(accountId: number): Promise<number>;
   markNotificationRead(id: number, accountId: number): Promise<void>;
   markAllNotificationsRead(accountId: number): Promise<void>;
@@ -1030,10 +1032,10 @@ export class DatabaseStorage implements IStorage {
     return mapNotificationRow(r);
   }
 
-  async getNotificationsByAccount(accountId: number, limit: number = 50): Promise<Notification[]> {
+  async getNotificationsByAccount(accountId: number, limit: number = 50, unread = false): Promise<Notification[]> {
     const res = await pool.query<NotificationRow>(
-      "SELECT * FROM notifications WHERE account_id = $1 ORDER BY created_at DESC LIMIT $2",
-      [accountId, limit]
+      "SELECT * FROM notifications WHERE account_id = $1 AND (NOT $3 OR read = false) ORDER BY created_at DESC, id DESC LIMIT $2",
+      [accountId, limit, unread]
     );
     return res.rows.map(mapNotificationRow);
   }
@@ -1121,15 +1123,17 @@ export class DatabaseStorage implements IStorage {
     let entries: TimeEntryRow[] = [];
     if (empIds.length > 0) {
       const res = await pool.query<TimeEntryRow>(
-        "SELECT id, employee_id, type, timestamp, entry_date::text, role, notes, is_unpaid, source FROM time_entries WHERE employee_id = ANY($1) ORDER BY timestamp ASC",
+        "SELECT id, restored_from_id, employee_id, type, timestamp, entry_date::text, role, notes, is_unpaid, source FROM time_entries WHERE employee_id = ANY($1) ORDER BY timestamp ASC",
         [empIds]
       );
       entries = res.rows;
     }
-    const snapshot = JSON.stringify(entries);
+    const { rows: notes } = await pool.query(
+      "SELECT * FROM employee_notes WHERE employee_id = ANY($1) ORDER BY id", [empIds],
+    );
     const result = await pool.query<TimesheetBackupRow>(
-      "INSERT INTO timesheet_backups (owner_account_id, label, entry_count, snapshot) VALUES ($1, $2, $3, $4) RETURNING *",
-      [ownerAccountId, label, entries.length, snapshot]
+      "INSERT INTO timesheet_backups (owner_account_id, label, entry_count, snapshot, notes_snapshot) VALUES ($1, $2, $3, $4, $5) RETURNING *",
+      [ownerAccountId, label, entries.length, JSON.stringify(entries), JSON.stringify(notes)]
     );
     await pool.query(
       "DELETE FROM timesheet_backups WHERE owner_account_id = $1 AND id NOT IN (SELECT id FROM timesheet_backups WHERE owner_account_id = $1 ORDER BY created_at DESC LIMIT 10)",
@@ -1147,29 +1151,57 @@ export class DatabaseStorage implements IStorage {
   }
 
   async restoreTimesheetBackup(id: number, ownerAccountId: number): Promise<number> {
-    const res = await pool.query<Pick<TimesheetBackupRow, "snapshot" | "entry_count">>(
-      "SELECT snapshot, entry_count FROM timesheet_backups WHERE id = $1 AND owner_account_id = $2",
+    const res = await pool.query<{ snapshot: string; notes_snapshot: string | null }>(
+      "SELECT snapshot, notes_snapshot FROM timesheet_backups WHERE id = $1 AND owner_account_id = $2",
       [id, ownerAccountId]
     );
     if (res.rows.length === 0) throw new Error("Backup not found");
-    const parsedSnapshot: unknown = JSON.parse(res.rows[0].snapshot);
-    const entries: TimesheetBackupEntry[] = Array.isArray(parsedSnapshot) ? parsedSnapshot as TimesheetBackupEntry[] : [];
-    const empIds = await this.getEmployeeIdsByOwner(ownerAccountId);
-    if (empIds.length > 0) {
-      await pool.query("DELETE FROM time_entries WHERE employee_id = ANY($1)", [empIds]);
-    }
-    if (entries.length > 0) {
-      const values = entries.map((_, i) => {
-        const base = i * 7;
-        return `($${base+1}, $${base+2}, $${base+3}, $${base+4}, $${base+5}, $${base+6}, $${base+7})`;
-      }).join(", ");
-      const params = entries.flatMap(e => [e.employee_id, e.type, e.timestamp, e.entry_date, e.role ?? null, e.notes ?? null, e.is_unpaid ?? false]);
-      await pool.query(
-        `INSERT INTO time_entries (employee_id, type, timestamp, entry_date, role, notes, is_unpaid) VALUES ${values}`,
-        params
+    const entries: TimesheetBackupEntry[] = JSON.parse(res.rows[0].snapshot);
+    if (!Array.isArray(entries)) throw new Error("Invalid backup");
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const employees = await client.query<{ id: number }>(
+        "SELECT id FROM employees WHERE owner_account_id = $1 FOR SHARE", [ownerAccountId],
       );
+      const ids = new Set(employees.rows.map(e => e.id));
+      const owned = entries.filter(e => ids.has(e.employee_id));
+      if (entries.length && !owned.length) throw new Error("No employees from this backup remain");
+      await client.query("DELETE FROM time_entries WHERE employee_id = ANY($1)", [[...ids]]);
+      for (let offset = 0; offset < owned.length; offset += 500) {
+        const batch = owned.slice(offset, offset + 500);
+        const params: unknown[] = [];
+        const values = batch.map(e => {
+          const row = [e.employee_id, e.type, e.timestamp, e.entry_date, e.role ?? null, e.notes ?? null,
+            e.is_unpaid ?? false, e.source ?? "manager", e.restored_from_id ?? e.id];
+          return "(" + row.map(value => "$" + params.push(value)).join(", ") + ")";
+        });
+        await client.query(
+          `INSERT INTO time_entries (employee_id, type, timestamp, entry_date, role, notes, is_unpaid, source, restored_from_id)
+           VALUES ${values.join(", ")}`, params,
+        );
+      }
+      // Restore missing originals, never overwrite a newer resolution, or
+      // erase notes submitted after this snapshot was taken.
+      if (res.rows[0].notes_snapshot) {
+        await client.query(`
+          INSERT INTO employee_notes(employee_id, entry_key, linked_key, entry_date, timestamp, type, body, resolved, hidden)
+          SELECT employee_id, entry_key, linked_key, entry_date, timestamp, type, body, resolved, hidden
+          FROM jsonb_populate_recordset(NULL::employee_notes, $1::jsonb)
+          WHERE employee_id = ANY($2)
+          ON CONFLICT (employee_id, entry_key, type) DO UPDATE SET linked_key = EXCLUDED.linked_key
+            WHERE employee_notes.linked_key <> EXCLUDED.linked_key`, [res.rows[0].notes_snapshot, [...ids]]);
+      } else {
+        await backfillPunchNotes(client, [...ids]);
+      }
+      await client.query("COMMIT");
+      return owned.length;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
     }
-    return entries.length;
   }
 
   async deleteTimesheetBackup(id: number, ownerAccountId: number): Promise<void> {

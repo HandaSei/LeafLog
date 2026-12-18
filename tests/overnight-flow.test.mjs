@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import pg from "pg";
+import assert from "node:assert/strict";
 import bcrypt from "bcryptjs";
 import { randomBytes } from "node:crypto";
 import { testKioskRestore } from "./kiosk-restore.mjs";
@@ -124,6 +125,51 @@ async function teardown({ accountId, employeeId }) {
   );
 }
 
+async function checkEmployeeNote(ctx, original) {
+  const login = await fetch(BASE_URL + "/api/auth/login", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(ctx.credentials),
+  });
+  const cookie = login.headers.get("set-cookie")?.split(";")[0];
+  assert.ok(login.ok && cookie, "Test manager login failed");
+  async function request(path, method = "GET", body, status = 200) {
+    const response = await fetch(BASE_URL + "/api/" + path, {
+      method, headers: { "Content-Type": "application/json", Cookie: cookie }, body: JSON.stringify(body),
+    });
+    assert.equal(response.status, status, path);
+    return response.json();
+  }
+  try {
+    const path = "employee-notes?from=" + ctx.sessionDate + "&to=" + ctx.sessionDate;
+    const notes = await request(path);
+    assert.equal(notes.length, 1, "Retries must not duplicate a note");
+    const [note] = notes;
+    assert.equal(note.type, "break-end");
+    assert.equal(note.body, original);
+    const alerts = (await request("notifications?unread=true")).filter(n => n.type === "employee-note");
+    assert.equal(alerts.length, 1);
+    assert.ok(alerts[0].message.includes(original));
+    assert.deepEqual(await request("notifications/" + alerts[0].id + "/timesheet"), {
+      employeeId: ctx.employeeId, entryId: note.entryId, date: ctx.sessionDate, noteId: note.id,
+    });
+    const change = "employee-notes/" + note.id;
+    await request(change, "PATCH", { body: "Changed" }, 400);
+    await request("steepin/entries/" + note.entryId, "PATCH", { notes: "Separate manager comment" });
+    await request(change, "PATCH", { resolved: true });
+    await request(change, "PATCH", { hidden: true });
+    assert.deepEqual(await request(path), []);
+    const preview = (await request("notifications")).find(item => item.id === alerts[0].id);
+    assert.ok(!preview.message.includes(original));
+    assert.match(preview.title, /Resolved, Hidden/);
+    assert.deepEqual(await request(path + "&includeHidden=true"), [{ ...note, hidden: true, resolved: true }]);
+    await request(change, "PATCH", { hidden: false });
+    await request(change, "PATCH", { resolved: false });
+    assert.deepEqual(await request(path), notes);
+    pass("Overnight note: retry, notification link, manager edits, hiding, resolution and recovery");
+  } finally {
+    await fetch(BASE_URL + "/api/auth/logout", { method: "POST", headers: { Cookie: cookie } });
+  }
+}
+
 async function run() {
   const ctx = await setup();
   const { accountId, employeeId, cutover, sessionDate } = ctx;
@@ -131,6 +177,8 @@ async function run() {
     for (const [path, cookie, expected] of [
       ["/api/employees", sessionCookie, 403],
       ["/api/roles", sessionCookie, 403],
+      ["/api/employee-notes", sessionCookie, 403],
+      ["/api/notifications", sessionCookie, 403],
       [`/api/steepin/entries/${employeeId}`, null, 401],
       [`/api/steepin/entries/${employeeId}`, sessionCookie, 200],
     ]) {
@@ -155,12 +203,14 @@ async function run() {
     ];
 
     console.log("\nTest 1: cross-midnight session must complete with no 409 conflicts");
+    const original = "Returned after midnight";
     for (const step of steps) {
       const action = {
         actionId: randomBytes(16).toString("hex"),
         ownerId: testAccountId,
         employeeId,
         type: step.type,
+        notes: step.type === "break-end" ? original : undefined,
         passcode: "9999",
         offlineTimestamp: step.ts,
       };
@@ -169,6 +219,7 @@ async function run() {
         fail(`${step.label} returned 409 (cross-midnight bug): ${JSON.stringify(res.body)}`);
       } else if (res.status === 201) {
         const replay = await postAction(action);
+        assert.ok(!JSON.stringify([res.body, replay.body]).includes(original), "Do not echo private notes to the kiosk");
         if (replay.status === 200 && replay.body?.alreadyRecorded === true) {
           pass(`${step.label} recorded once and acknowledged on retry`);
         } else {
@@ -179,6 +230,7 @@ async function run() {
       }
     }
 
+    await checkEmployeeNote(ctx, original);
     console.log("\nTest 2: clock-out entry_date matches the original clock-in's session date");
     const sessionRows = await pool.query(
       `SELECT type, entry_date, timestamp FROM time_entries

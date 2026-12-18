@@ -4,6 +4,8 @@ import { queryClient } from "@/lib/queryClient";
 
 interface ManagerLiveUpdate {
   type?: string;
+  notesChanged?: boolean;
+  notificationsChanged?: boolean;
 }
 
 const STREAM_STALE_AFTER_MS = 75000;
@@ -14,6 +16,8 @@ export function useManagerLiveSync(enabled: boolean) {
     if (!enabled || typeof EventSource === "undefined") return;
 
     let pendingEntries = false;
+    let pendingNotifications = false;
+    let pendingNotes = false;
     let pendingShifts = false;
     let pendingEmployees = false;
     let flushTimer: number | undefined;
@@ -27,6 +31,15 @@ export function useManagerLiveSync(enabled: boolean) {
 
     const flush = () => {
       flushTimer = undefined;
+      if (pendingNotifications) {
+        pendingNotifications = false;
+        queryClient.invalidateQueries({ queryKey: ["/api/notifications"] });
+        queryClient.invalidateQueries({ queryKey: ["/api/notifications/unread-count"] });
+      }
+      if (pendingNotes || pendingEmployees) {
+        pendingNotes = false;
+        queryClient.invalidateQueries({ queryKey: ["/api/employee-notes"] });
+      }
       if (pendingEntries) {
         pendingEntries = false;
         queryClient.invalidateQueries({ queryKey: ["/api/steepin/entries"] });
@@ -80,6 +93,7 @@ export function useManagerLiveSync(enabled: boolean) {
         retryDelay = 2000;
         // Reconcile any state we may have missed during the disconnect.
         pendingEntries = true;
+        pendingNotifications = true;
         pendingShifts = true;
         pendingEmployees = true;
         scheduleFlush();
@@ -104,12 +118,22 @@ export function useManagerLiveSync(enabled: boolean) {
 
         if (data.type === "entries-changed") {
           pendingEntries = true;
+          if (data.notificationsChanged) pendingNotifications = true;
+          if (data.notesChanged) pendingNotes = true;
+          scheduleFlush();
+        } else if (data.type === "notifications-changed") {
+          pendingNotifications = true;
+          scheduleFlush();
+        } else if (data.type === "notes-changed") {
+          pendingNotes = true;
+          pendingNotifications = true;
           scheduleFlush();
         } else if (data.type === "shifts-changed") {
           pendingShifts = true;
           scheduleFlush();
         } else if (data.type === "employees-changed") {
           pendingEmployees = true;
+          pendingNotifications = true;
           scheduleFlush();
         }
       });

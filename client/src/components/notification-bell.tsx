@@ -1,227 +1,161 @@
 import { useState } from "react";
+import { useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { apiRequest, queryClient } from "@/lib/queryClient";
-import { Bell, CheckCheck, Clock, MessageSquare, AlertTriangle, UserCheck } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
-import {
-  Sheet,
-  SheetContent,
-  SheetTrigger,
-} from "@/components/ui/sheet";
 import { formatDistanceToNow } from "date-fns";
+import { Bell, CheckCheck, Clock, MessageSquare, AlertTriangle, UserCheck, ChevronRight, CreditCard } from "lucide-react";
+import { apiRequest, queryClient } from "@/lib/queryClient";
+import { useToast } from "@/hooks/use-toast";
+import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import type { Notification } from "@shared/schema";
+import { isTimesheetAlert, type TimesheetTarget } from "@shared/employee-notes";
 
-const typeIcons: Record<string, typeof Bell> = {
+const icons: Record<string, typeof Bell> = {
   "employee-note": MessageSquare,
   "approval-needed": UserCheck,
   "employee-late": Clock,
   "early-clock-out": AlertTriangle,
+  "subscription-trial-expired": CreditCard,
 };
 
-const typeColors: Record<string, string> = {
-  "employee-note": "#3B82F6",
-  "approval-needed": "#F59E0B",
-  "employee-late": "#EF4444",
-  "early-clock-out": "#F97316",
-};
+export function useUnreadCount(enabled = true) {
+  const { data } = useQuery<{ count: number }>({
+    queryKey: ["/api/notifications/unread-count"],
+    enabled,
+    staleTime: 30_000,
+    refetchOnWindowFocus: true,
+    refetchInterval: enabled ? 60_000 : false,
+  });
+  return data?.count ?? 0;
+}
 
-function NotificationList({
-  notifications,
-  isLoading,
-  unreadCount,
-  onMarkRead,
-  onMarkAllRead,
-  markAllPending,
-}: {
-  notifications: Notification[];
-  isLoading: boolean;
+export function NotificationList({ onClose, unreadCount, mobile }: {
+  onClose: () => void;
   unreadCount: number;
-  onMarkRead: (id: number) => void;
-  onMarkAllRead: () => void;
-  markAllPending: boolean;
+  mobile?: boolean;
 }) {
+  const [, navigate] = useLocation();
+  const { toast } = useToast();
+  const [unread, setUnread] = useState(false);
+  const [limit, setLimit] = useState(50);
+  const { data = [], isLoading, isError, refetch } = useQuery<Notification[]>({
+    queryKey: ["/api/notifications", { unread, limit }],
+    queryFn: async () => (await apiRequest("GET", `/api/notifications?unread=${unread}&limit=${limit}`)).json(),
+    staleTime: 0,
+    gcTime: 0,
+    refetchInterval: 30_000,
+  });
+  const markRead = useMutation({
+    mutationFn: (id: number | "all") => apiRequest("PATCH",
+      id === "all" ? "/api/notifications/read-all" : `/api/notifications/${id}/read`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/notifications"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/notifications/unread-count"] });
+    },
+    onError: () => toast({ title: "Could not mark notifications as read", variant: "destructive" }),
+  });
+
+  const open = useMutation({
+    mutationFn: async (item: Notification): Promise<TimesheetTarget> => {
+      const res = await apiRequest("GET", `/api/notifications/${item.id}/timesheet`);
+      return res.json();
+    },
+    onSuccess: (target, item) => {
+      if (!item.read) markRead.mutate(item.id);
+      // A recently received alert can be newer than a cached, inactive week.
+      queryClient.invalidateQueries({ queryKey: ["/api/steepin/entries", "range"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/employee-notes"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/employees"], exact: true });
+      navigate("/timesheets", { state: { timesheetTarget: target } });
+      onClose();
+    },
+    onError: (err: Error, item) => {
+      const unavailable = err.message.startsWith("404:");
+      if (unavailable && !item.read) markRead.mutate(item.id);
+      toast({ title: unavailable ? "Timesheet unavailable" : "Could not open timesheet",
+        description: unavailable ? "The record may have been removed, archived or outside your plan's history." : "Please try again.",
+        variant: "destructive" });
+    },
+  });
   return (
-    <>
-      <div className="flex items-center justify-between px-3 py-2 border-b">
+    <div className="text-foreground">
+      <div className={`flex items-center justify-between gap-2 px-4 py-2.5 ${mobile ? "pr-12" : ""}`}>
         <h3 className="text-sm font-semibold">Notifications</h3>
         {unreadCount > 0 && (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-7 text-xs"
-            onClick={onMarkAllRead}
-            disabled={markAllPending}
-            data-testid="button-mark-all-read"
-          >
-            <CheckCheck className="w-3 h-3 mr-1" />
-            Mark all read
-          </Button>
+          <Button size="sm" variant="ghost" className="gap-1 px-1 text-xs text-primary"
+            onClick={() => markRead.mutate("all")} disabled={markRead.isPending}
+            data-testid="button-mark-all-read"><CheckCheck className="h-4 w-4" />Mark all read</Button>
         )}
       </div>
-      <div className="max-h-[360px] overflow-y-auto">
-        {isLoading ? (
-          <div className="p-4 text-center text-sm text-muted-foreground">Loading...</div>
-        ) : notifications.length === 0 ? (
-          <div className="p-6 text-center text-sm text-muted-foreground">No notifications yet</div>
-        ) : (
-          notifications.map((notif) => {
-            const Icon = typeIcons[notif.type] || Bell;
-            const color = typeColors[notif.type] || "#6B7280";
+      <div className="flex gap-4 border-b px-4 text-xs font-medium">
+        {[false, true].map(onlyUnread => (
+          <button key={String(onlyUnread)} type="button" aria-pressed={unread === onlyUnread}
+            className={`border-b-2 px-1 pb-2 pt-1 ${onlyUnread === unread ? "border-primary text-foreground" : "border-transparent text-muted-foreground"}`}
+            onClick={() => { setUnread(onlyUnread); setLimit(50); }}>
+            {onlyUnread ? `Unread (${unreadCount})` : "All"}
+          </button>
+        ))}
+      </div>
+      <div className="max-h-[min(58dvh,480px)] overflow-y-auto overscroll-contain">
+        {isLoading ? <p className="p-4 text-center text-sm text-muted-foreground">Loading...</p>
+          : isError ? <div className="p-4 text-center"><Button variant="outline" onClick={() => refetch()}>Retry</Button></div>
+          : !data.length ? <p className="p-6 text-center text-sm text-muted-foreground">{unread ? "No unread notifications" : "No notifications yet"}</p>
+          : data.map(item => {
+            const Icon = icons[item.type] ?? Bell;
+            const target = isTimesheetAlert(item.type) ? "Timesheet"
+              : item.type === "subscription-trial-expired" ? "Subscription" : null;
             return (
-              <div
-                key={notif.id}
-                className={`flex gap-3 px-3 py-2.5 border-b last:border-0 cursor-pointer hover:bg-muted/50 transition-colors ${
-                  !notif.read ? "bg-primary/5" : ""
-                }`}
+              <button key={item.id} type="button" disabled={open.isPending} data-testid={`notification-item-${item.id}`}
+                className={`flex w-full gap-3 border-b px-4 py-3 text-left transition-colors last:border-0 hover:bg-muted/60 focus-visible:bg-muted ${item.read ? "" : "bg-primary/5"}`}
                 onClick={() => {
-                  if (!notif.read) onMarkRead(notif.id);
-                }}
-                data-testid={`notification-item-${notif.id}`}
-              >
-                <div className="flex-shrink-0 mt-0.5">
-                  <div
-                    className="w-7 h-7 rounded-full flex items-center justify-center"
-                    style={{ backgroundColor: `${color}15` }}
-                  >
-                    <Icon className="w-3.5 h-3.5" style={{ color }} />
-                  </div>
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-start justify-between gap-2">
-                    <p className="text-xs font-semibold leading-tight">{notif.title}</p>
-                    {!notif.read && (
-                      <div className="w-2 h-2 rounded-full bg-primary flex-shrink-0 mt-1" />
-                    )}
-                  </div>
-                  <p className="text-[11px] text-muted-foreground mt-0.5 line-clamp-2">{notif.message}</p>
-                  <p className="text-[10px] text-muted-foreground/60 mt-1">
-                    {notif.createdAt ? formatDistanceToNow(new Date(notif.createdAt), { addSuffix: true }) : ""}
-                  </p>
-                </div>
-              </div>
+                  if (target === "Timesheet") return open.mutate(item);
+                  if (!item.read) markRead.mutate(item.id);
+                  if (target === "Subscription") {
+                    navigate("/settings", { state: { subscription: true } });
+                    onClose();
+                  }
+                }}>
+                <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${item.read ? "text-muted-foreground" : "text-primary"}`} />
+                <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                  <span className="flex items-center justify-between gap-2 text-sm font-semibold leading-tight">
+                    {item.title}
+                    {!item.read && <span aria-label="Unread" className="h-2 w-2 shrink-0 rounded-full bg-primary" />}
+                  </span>
+                  <span className="mt-1 block whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">{item.message}</span>
+                  <span className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted-foreground">
+                    {item.createdAt && formatDistanceToNow(new Date(item.createdAt), { addSuffix: true })}
+                    {target && <span className="inline-flex items-center gap-0.5 font-medium text-primary">
+                      {open.isPending && open.variables.id === item.id ? "Opening..." : target}<ChevronRight className="h-3 w-3" />
+                    </span>}
+                  </span>
+                </span>
+              </button>
             );
-          })
-        )}
+          })}
+        {data.length === limit && limit < 250 && <Button variant="ghost" className="w-full" onClick={() => setLimit(limit + 50)}>Show more</Button>}
       </div>
-    </>
+    </div>
   );
 }
 
 export function NotificationBell() {
-  const [popoverOpen, setPopoverOpen] = useState(false);
-  const [sheetOpen, setSheetOpen] = useState(false);
-
-  const { data: countData } = useQuery<{ count: number }>({
-    queryKey: ["/api/notifications/unread-count"],
-    enabled: popoverOpen || sheetOpen,
-    refetchInterval: (popoverOpen || sheetOpen) ? 30000 : false,
-  });
-
-  const { data: popoverNotifications = [], isLoading: popoverLoading } = useQuery<Notification[]>({
-    queryKey: ["/api/notifications"],
-    enabled: popoverOpen,
-  });
-
-  const { data: sheetNotifications = [], isLoading: sheetLoading } = useQuery<Notification[]>({
-    queryKey: ["/api/notifications"],
-    enabled: sheetOpen,
-  });
-
-  const markReadMutation = useMutation({
-    mutationFn: async (id: number) => {
-      await apiRequest("PATCH", `/api/notifications/${id}/read`);
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/notifications"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/notifications/unread-count"] });
-    },
-  });
-
-  const markAllReadMutation = useMutation({
-    mutationFn: async () => {
-      await apiRequest("PATCH", "/api/notifications/read-all");
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/notifications"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/notifications/unread-count"] });
-    },
-  });
-
-  const unreadCount = countData?.count || 0;
-
-  const triggerButton = (
-    <Button
-      variant="ghost"
-      size="icon"
-      className="relative h-8 w-8"
-      data-testid="button-notification-bell"
-    >
-      <Bell className="w-4 h-4" />
-      {unreadCount > 0 && (
-        <span className="absolute -top-0.5 -right-0.5 flex items-center justify-center min-w-[16px] h-4 px-1 text-[10px] font-bold text-white bg-red-500 rounded-full" data-testid="badge-notification-count">
-          {unreadCount > 99 ? "99+" : unreadCount}
-        </span>
-      )}
-    </Button>
-  );
-
+  const [open, setOpen] = useState(false);
+  const unreadCount = useUnreadCount();
   return (
-    <>
-      {/* Desktop: popover dropdown */}
-      <div className="hidden md:block">
-        <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
-          <PopoverTrigger asChild>{triggerButton}</PopoverTrigger>
-          <PopoverContent align="end" className="w-80 p-0" data-testid="popover-notifications">
-            <NotificationList
-              notifications={popoverNotifications}
-              isLoading={popoverLoading}
-              unreadCount={unreadCount}
-              onMarkRead={(id) => markReadMutation.mutate(id)}
-              onMarkAllRead={() => markAllReadMutation.mutate()}
-              markAllPending={markAllReadMutation.isPending}
-            />
-          </PopoverContent>
-        </Popover>
-      </div>
-
-      {/* Mobile: bottom sheet */}
-      <div className="md:hidden">
-        <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
-          <SheetTrigger asChild>{triggerButton}</SheetTrigger>
-          <SheetContent side="bottom" className="p-0 rounded-t-xl">
-            <div className="max-h-[60vh] overflow-y-auto">
-              <NotificationList
-                notifications={sheetNotifications}
-                isLoading={sheetLoading}
-                unreadCount={unreadCount}
-                onMarkRead={(id) => markReadMutation.mutate(id)}
-                onMarkAllRead={() => markAllReadMutation.mutate()}
-                markAllPending={markAllReadMutation.isPending}
-              />
-            </div>
-            {unreadCount > 0 && (
-              <div className="px-3 py-2 border-t">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-7 text-xs w-full"
-                  onClick={() => markAllReadMutation.mutate()}
-                  disabled={markAllReadMutation.isPending}
-                  data-testid="button-mark-all-read"
-                >
-                  <CheckCheck className="w-3 h-3 mr-1" />
-                  Mark all read
-                </Button>
-              </div>
-            )}
-          </SheetContent>
-        </Sheet>
-      </div>
-    </>
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button variant="ghost" size="icon" aria-label="Notifications" className="relative h-8 w-8" data-testid="button-notification-bell">
+          <Bell className="h-4 w-4" />
+          {unreadCount > 0 && (
+            <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white" data-testid="badge-notification-count">
+              {unreadCount > 99 ? "99+" : unreadCount}
+            </span>
+          )}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-[min(23rem,calc(100vw-2rem))] p-0" data-testid="popover-notifications">
+        <NotificationList onClose={() => setOpen(false)} unreadCount={unreadCount} />
+      </PopoverContent>
+    </Popover>
   );
 }

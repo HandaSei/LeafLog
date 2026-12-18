@@ -13,7 +13,9 @@ interface ManagerSSEClient {
 }
 
 interface ManagerLiveUpdate {
-  type: "entries-changed" | "shifts-changed" | "employees-changed";
+  type: "entries-changed" | "shifts-changed" | "employees-changed" | "notes-changed" | "notifications-changed";
+  notesChanged?: boolean;
+  notificationsChanged?: boolean;
   employeeId?: number;
   date?: string;
   entryType?: string;
@@ -192,8 +194,10 @@ export function broadcastEntryUpdate(employeeId: number, data: {
   source?: string;
   accountId?: number;
   date?: string;
+  notesChanged?: boolean;
+  notificationsChanged?: boolean;
 }) {
-  const { accountId, date, ...employeeData } = data;
+  const { accountId, date, notesChanged, notificationsChanged, ...employeeData } = data;
   if (accountId) {
     broadcastManagerUpdate(accountId, {
       type: "entries-changed",
@@ -202,6 +206,8 @@ export function broadcastEntryUpdate(employeeId: number, data: {
       entryType: data.type,
       timestamp: data.timestamp,
       source: data.source,
+      notesChanged,
+      notificationsChanged,
     });
   }
 

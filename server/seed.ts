@@ -1,4 +1,5 @@
 import { storage, pool } from "./storage";
+import { migrateEmployeeNotes } from "./services/time-tracking/employee-notes";
 import { format, addDays } from "date-fns";
 import bcrypt from "bcryptjs";
 import { getExistingAccountTrialEndDate } from "@shared/subscription";
@@ -11,6 +12,7 @@ async function createIndexIfTableExists(tableName: string, createIndexSql: strin
 }
 
 export async function runMigrations() {
+  await migrateEmployeeNotes(pool);
   await pool.query("ALTER TABLE IF EXISTS kiosk_devices ADD COLUMN IF NOT EXISTS offline_protected boolean NOT NULL DEFAULT false");
   await pool.query("ALTER TABLE IF EXISTS kiosk_devices ADD COLUMN IF NOT EXISTS restore_public_key text");
   await pool.query(`

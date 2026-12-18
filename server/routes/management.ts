@@ -9,7 +9,9 @@ import { kioskRoster, kioskUser, protectedRosterOwner } from "../services/kiosk-
 import { canEnroll, getRegistration } from "../services/kiosk-identity";
 import { pool, storage } from "../storage";
 import { DATE_ONLY_RE, type RecentEntryRow } from "./utils";
-import { addManagerSSEClient, removeManagerSSEClient } from "../sse";
+import { addManagerSSEClient, removeManagerSSEClient, broadcastManagerUpdate } from "../sse";
+import { registerEmployeeNoteRoutes } from "./employee-notes";
+import { withNotePreviews } from "../services/time-tracking/employee-notes";
 import {
   assertCanAddCustomRoles,
   assertCanCreateManualTimesheetBackup,
@@ -18,6 +20,7 @@ import {
   assertCanSetEmployeeBreakException,
   assertCanUseTimesheetBackup,
   getRinseEmployeeLimitState,
+  getRinseTimesheetHistoryCutoff,
   getVisibleBackupsForSubscription,
   PaidFeatureLimitError,
   registerKioskDeviceForSubscription,
@@ -73,6 +76,7 @@ function parseGiftExpiresAt(value: string | null | undefined) {
 }
 
 export function registerManagementRoutes(router: Router) {
+  registerEmployeeNoteRoutes(router);
   // === TIMESHEET BACKUPS ===
   router.get("/api/backups", requireRole("admin", "manager"), async (req, res) => {
     const backups = await storage.getTimesheetBackups(req.session.userId!);
@@ -98,6 +102,7 @@ export function registerManagementRoutes(router: Router) {
       if (isNaN(id)) return res.status(400).json({ message: "Invalid backup id" });
       await assertCanUseTimesheetBackup(req.session.userId!, id);
       const restored = await storage.restoreTimesheetBackup(id, req.session.userId!);
+      broadcastManagerUpdate(req.session.userId!, { type: "entries-changed", notesChanged: true, notificationsChanged: true });
       res.json({ restored });
     } catch (err: any) {
       if (err instanceof RinseFeatureLimitError) {
@@ -329,9 +334,12 @@ export function registerManagementRoutes(router: Router) {
   });
 
   // === NOTIFICATIONS ===
-  router.get("/api/notifications", requireAuth, async (req, res) => {
-    const notifs = await storage.getNotificationsByAccount(req.session.userId!);
-    res.json(notifs);
+  router.get("/api/notifications", requireRole("admin", "manager"), async (req, res) => {
+    const limit = Math.min(250, Math.max(1, Number.parseInt(String(req.query.limit), 10) || 50));
+    const owner = req.session.userId!;
+    const notifs = await storage.getNotificationsByAccount(owner, limit, req.query.unread === "true");
+    if (!notifs.some(item => item.type === "employee-note")) return res.json(notifs);
+    res.json(await withNotePreviews(pool, owner, notifs, await getRinseTimesheetHistoryCutoff(owner)));
   });
 
   router.get("/api/notifications/unread-count", requireAuth, async (req, res) => {
@@ -341,11 +349,13 @@ export function registerManagementRoutes(router: Router) {
 
   router.patch("/api/notifications/:id/read", requireAuth, async (req, res) => {
     await storage.markNotificationRead(Number(req.params.id), req.session.userId!);
+    broadcastManagerUpdate(req.session.userId!, { type: "notifications-changed" });
     res.json({ success: true });
   });
 
   router.patch("/api/notifications/read-all", requireAuth, async (req, res) => {
     await storage.markAllNotificationsRead(req.session.userId!);
+    broadcastManagerUpdate(req.session.userId!, { type: "notifications-changed" });
     res.json({ success: true });
   });
 

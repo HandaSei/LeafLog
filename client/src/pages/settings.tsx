@@ -3,6 +3,7 @@ import type { SteepInTheme } from "@shared/steepin-theme";
 import { useEffect, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useLocation } from "wouter";
+import { useHistoryState } from "wouter/use-browser-location";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/lib/auth";
@@ -76,7 +77,11 @@ export default function SettingsPage() {
   const { toast } = useToast();
   const { user } = useAuth();
   const deferredSettingsQueriesEnabled = useDeferredSettingsQueries();
-  const [activeTab, setActiveTab] = useState<SettingsTab>("management");
+  const navigation = useHistoryState<{ subscription?: boolean } | null>();
+  const [activeTab, setActiveTab] = useState<SettingsTab>(navigation?.subscription ? "subscription" : "management");
+  useEffect(() => {
+    if (navigation?.subscription) setActiveTab("subscription");
+  }, [navigation]);
   const [newRoleName, setNewRoleName] = useState("");
   const [newRoleColor, setNewRoleColor] = useState(ROLE_COLORS[0]);
   const [editingId, setEditingId] = useState<number | null>(null);
