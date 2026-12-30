@@ -1,7 +1,12 @@
 import { useLocation } from "wouter";
+import { useAuth } from "@/lib/auth";
+import { usePunchTime } from "@/components/timesheets/use-punch-time";
+import { isNextDay } from "@/lib/timesheets/punch-time";
+import { ClockChange } from "@/components/clock-change";
+import { clockChange, localClock, punchLabel } from "@shared/shift-time";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import {
-  format, startOfWeek, endOfWeek, eachDayOfInterval, isToday, isSameDay,
+  format, startOfWeek, endOfWeek, eachDayOfInterval, isSameDay,
   differenceInMinutes, startOfMonth, endOfMonth, addMonths, subMonths, addDays, parseISO, isSameWeek,
 } from "date-fns";
 import { useState, useMemo, useEffect, useRef } from "react";
@@ -71,7 +76,11 @@ function getDefaultSelectedDayForWeek(weekStart: Date, today: Date) {
 
 export default function Timesheets() {
   const [, setLocation] = useLocation();
-  const today = useToday();
+  const { zone } = useAuth();
+  const today = useToday(zone);
+  const { resolvePunch, timeQuestion } = usePunchTime(zone);
+  const timeOf = (value: Date) => localClock(value, zone).time;
+  const labelOf = (value: Date) => punchLabel(value, zone);
   const todayKey = toDateKey(today);
   const previousTodayKeyRef = useRef(todayKey);
   const navigation = useHistoryState<{ openToday?: boolean; timesheetTarget?: TimesheetTarget } | null>();
@@ -83,8 +92,6 @@ export default function Timesheets() {
   const [selectedMonth, setSelectedMonth] = useState(() => startOfMonth(today));
   const [selectedRole, setSelectedRole] = useState<string>("all");
   const [employeeSearch, setEmployeeSearch] = useState("");
-  const [editingEntry, setEditingEntry] = useState<TimeEntry | null>(null);
-  const [editTime, setEditTime] = useState<string>("");
   const [noteEditor, setNoteEditor] = useState<{ entry: TimeEntry; value: string } | null>(null);
   const [editingShift, setEditingShift] = useState<EmployeeWorkday | null>(null);
   const [editShiftClockIn, setEditShiftClockIn] = useState<string>("");
@@ -94,7 +101,7 @@ export default function Timesheets() {
   });
 
   const openClock = (initialTime: string, onConfirm: (v: string) => void) => {
-    setClockPicker({ open: true, value: initialTime || format(new Date(), "HH:mm"), onConfirm });
+    setClockPicker({ open: true, value: initialTime || timeOf(new Date()), onConfirm });
   };
   const [viewingEmployeeId, setViewingEmployeeId] = useState<number | null>(null);
   const [viewingDate, setViewingDate] = useState<Date | null>(null);
@@ -116,9 +123,7 @@ export default function Timesheets() {
     setNewTimesheetRole("");
   };
 
-  const [addingClockOut, setAddingClockOut] = useState<EmployeeWorkday | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [clockOutTime, setClockOutTime] = useState<string>("");
   const [deletingClockOut, setDeletingClockOut] = useState<{
     entry: TimeEntry;
     employee: Employee;
@@ -161,7 +166,7 @@ export default function Timesheets() {
     replaceEntryInCaches,
     upsertEntryInVisibleCaches,
     removeEntriesFromCaches,
-  } = useMemo(() => createTimesheetEntryCache(entriesFrom, entriesTo), [entriesFrom, entriesTo]);
+  } = useMemo(() => createTimesheetEntryCache(entriesFrom, entriesTo, todayKey), [entriesFrom, entriesTo, todayKey]);
 
   const { data: customRoles = [] } = useQuery<CustomRole[]>({ queryKey: ["/api/roles"] });
   const { data: employees = [], isLoading: empsLoading, isFetching: empsFetching } = useQuery<Employee[]>({ queryKey: ["/api/employees"] });
@@ -299,7 +304,7 @@ export default function Timesheets() {
   useEffect(() => {
     const target = navigation?.timesheetTarget;
     if (!navigation?.openToday && !target) return;
-    const now = target ? parseISO(target.date) : new Date();
+    const now = target ? parseISO(target.date) : today;
     setPendingTarget(target ?? null);
     setFocusedNote(undefined);
     setSelectedWorkday(null);
@@ -434,11 +439,6 @@ export default function Timesheets() {
     incomplete: { label: "Incomplete", color: "#EF4444" },
   };
 
-  const handleEditEntry = (entry: TimeEntry) => {
-    setEditingEntry(entry);
-    setEditTime(format(new Date(entry.timestamp), "HH:mm"));
-  };
-
   const handleSaveNote = () => {
     if (!noteEditor) return;
     updateEntryMutation.mutate(
@@ -461,83 +461,33 @@ export default function Timesheets() {
     );
   };
 
-  const handleSaveEdit = () => {
-    if (!editingEntry || !editTime || !/^\d{2}:\d{2}$/.test(editTime)) return;
-    const entryDate = editingEntry.date;
-    // Overnight-aware: for non-clock-in entries, if the resulting time-of-day is earlier
-    // than the workday's clock-in, the entry actually belongs to the next calendar day.
-    // Without this, editing a clock-out or break on an overnight shift produces a
-    // timestamp BEFORE the clock-in, which splits the workday into two cards.
-    const naive = new Date(`${entryDate}T${editTime}:00`);
-    const isClockInEdit = editingEntry.type === "clock-in";
-    const newTimestamp = (!isClockInEdit && viewingWorkday?.clockIn && naive.getTime() < viewingWorkday.clockIn.getTime())
-      ? new Date(naive.getTime() + 24 * 60 * 60 * 1000)
-      : naive;
-
-    // Validation: Check for chronological order within the session
-    if (viewingWorkday) {
-      const otherEntries = viewingWorkday.entries.filter(e => e.id !== editingEntry.id);
-      const isInvalid = otherEntries.some(e => {
-        const otherTs = new Date(e.timestamp);
-        if (editingEntry.type === "clock-in" && e.type !== "clock-in") return newTimestamp >= otherTs;
-        if (editingEntry.type === "clock-out" && e.type !== "clock-out") return newTimestamp <= otherTs;
-        if (editingEntry.type === "break-start") {
-          if (e.type === "clock-in") return newTimestamp <= otherTs;
-          if (e.type === "clock-out") return newTimestamp >= otherTs;
-          if (e.type === "break-end" && e.timestamp) return newTimestamp >= otherTs;
-        }
-        if (editingEntry.type === "break-end") {
-          if (e.type === "clock-in") return newTimestamp <= otherTs;
-          if (e.type === "clock-out") return newTimestamp >= otherTs;
-          if (e.type === "break-start" && e.timestamp) return newTimestamp <= otherTs;
-        }
-        return false;
-      });
-
-      if (isInvalid) {
-        toast({
-          title: "Invalid Time",
-          description: "This time would conflict with other entries in this session (e.g., break before clock-in).",
-          variant: "destructive"
-        });
-        return;
-      }
-    }
-    
-    if (editingEntry.id) {
-      updateEntryMutation.mutate({ id: editingEntry.id, timestamp: newTimestamp.toISOString() }, {
-        onSuccess: () => {
-          toast({ title: "Success", description: "Time updated successfully" });
-          setEditingEntry(null);
-        }
-      });
-    } else {
-      // Handling "Add End" case where id is missing
-      addEntryMutation.mutate({
-        employeeId: editingEntry.employeeId,
-        type: editingEntry.type,
-        date: entryDate,
-        timestamp: newTimestamp.toISOString()
-      }, {
-        onSuccess: () => {
-          setEditingEntry(null);
-          setSelectedWorkday(null); // Refresh the view
-        }
-      });
-    }
-  };
-
-  const handleSaveShiftEdit = () => {
+  const handleSaveShiftEdit = async () => {
     if (!editingShift || !/^\d{2}:\d{2}$/.test(editShiftClockIn)) return;
     const clockInEntry = editingShift.entries.find(e => e.type === "clock-in");
+    if (!clockInEntry || !editingShift.clockIn) {
+      toast({ title: "Missing clock-in", description: "This shift has no clock-in to edit.", variant: "destructive" });
+      return;
+    }
     const clockOutEntry = editingShift.entries.find(e => e.type === "clock-out");
     const dateStr = clockInEntry?.date || format(activeDay, "yyyy-MM-dd");
 
-    const isOvernight = /^\d{2}:\d{2}$/.test(editShiftClockOut) && editShiftClockOut < editShiftClockIn;
-    const clockOutDateStr = isOvernight ? format(addDays(parseISO(dateStr), 1), "yyyy-MM-dd") : dateStr;
-    const clockOutTimestamp = /^\d{2}:\d{2}$/.test(editShiftClockOut)
-      ? new Date(`${clockOutDateStr}T${editShiftClockOut}:00`).toISOString()
-      : null;
+    const clockIn = await resolvePunch({ label: "Clock in", date: dateStr, time: editShiftClockIn, original: clockInEntry.timestamp });
+    if (!clockIn) return;
+    let clockOutTimestamp: string | null = null;
+    if (/^\d{2}:\d{2}$/.test(editShiftClockOut)) {
+      const out = await resolvePunch({ label: "Clock out", date: dateStr, time: editShiftClockOut, clockIn, original: clockOutEntry?.timestamp });
+      if (!out) return;
+      clockOutTimestamp = out.toISOString();
+    }
+    const breakOutside = editingShift.entries.some(entry => {
+      if (entry.type !== "break-start" && entry.type !== "break-end") return false;
+      const at = new Date(entry.timestamp);
+      return at <= clockIn || (clockOutTimestamp && at >= new Date(clockOutTimestamp));
+    });
+    if (breakOutside) {
+      toast({ title: "Check break times", description: "All breaks must be inside the edited shift.", variant: "destructive" });
+      return;
+    }
 
     const doSave = (finalClockOutTs: string | null) => {
       const finalize = () => {
@@ -546,9 +496,9 @@ export default function Timesheets() {
         toast({ title: "Shift updated", description: "Shift times have been saved." });
       };
 
-      if (clockInEntry && finalClockOutTs) {
+      if (finalClockOutTs) {
         updateEntryMutation.mutate(
-          { id: clockInEntry.id, timestamp: new Date(`${dateStr}T${editShiftClockIn}:00`).toISOString() },
+          { id: clockInEntry.id, timestamp: clockIn.toISOString() },
           {
             onSuccess: () => {
               if (clockOutEntry) {
@@ -562,23 +512,21 @@ export default function Timesheets() {
             }
           }
         );
-      } else if (clockInEntry) {
+      } else {
         updateEntryMutation.mutate(
-          { id: clockInEntry.id, timestamp: new Date(`${dateStr}T${editShiftClockIn}:00`).toISOString() },
+          { id: clockInEntry.id, timestamp: clockIn.toISOString() },
           { onSuccess: finalize }
         );
-      } else {
-        finalize();
       }
     };
 
-    const originalClockInTs = editingShift.clockIn!.getTime();
-    const newClockInTs = new Date(`${dateStr}T${editShiftClockIn}:00`).getTime();
+    const originalClockInTs = editingShift.clockIn.getTime();
+    const newClockInTs = clockIn.getTime();
     const clockOutTs = clockOutTimestamp ? new Date(clockOutTimestamp).getTime() : Infinity;
 
     const empEntries = employeeEntriesById.get(editingShift.employee.id) || [];
     const allSessions = processEntriesForEmployee(editingShift.employee, empEntries, paidBreakMinutes);
-    const relevantSessions = getRelevantSessions(allSessions, dateStr);
+    const relevantSessions = getRelevantSessions(allSessions, dateStr, zone);
     const origEnd = editingShift.clockOut?.getTime() ?? null;
     const conflictSession = relevantSessions.find(session => {
       if (!session.clockIn || session.clockIn.getTime() === originalClockInTs) return false;
@@ -600,8 +548,8 @@ export default function Timesheets() {
         return;
       }
       const conflictLabel = conflictSession.clockOut
-        ? `${format(conflictSession.clockIn!, "HH:mm")} - ${format(conflictSession.clockOut, "HH:mm")}`
-        : `${format(conflictSession.clockIn!, "HH:mm")} (still open)`;
+        ? `${labelOf(conflictSession.clockIn!)} - ${labelOf(conflictSession.clockOut)}`
+        : `${labelOf(conflictSession.clockIn!)} (still open)`;
       toast({
         title: "Conflicting Timesheet",
         description: `Cannot save because the edited times would overlap with an existing shift from ${conflictLabel}. Please adjust the times or delete the conflicting shift first.`,
@@ -662,46 +610,21 @@ export default function Timesheets() {
     }
   };
 
-  const handleSaveBreakEdit = () => {
+  const handleSaveBreakEdit = async () => {
     if (!editingBreak) return;
-
-    const toBreakEditTs = (timeStr: string, originalEntry: TimeEntry): Date => {
-      const originalTs = new Date(originalEntry.timestamp);
-      const originalDateStr = format(originalTs, "yyyy-MM-dd");
-      const entryDateStr = toEntryDateString(originalEntry.date);
-      const anchorDates = Array.from(new Set([
-        originalDateStr,
-        entryDateStr,
-        viewingWorkday?.clockIn ? format(viewingWorkday.clockIn, "yyyy-MM-dd") : null,
-        viewingWorkday?.clockOut ? format(viewingWorkday.clockOut, "yyyy-MM-dd") : null,
-      ].filter(Boolean) as string[]));
-
-      const candidates = anchorDates.flatMap((dateStr) => {
-        const base = new Date(`${dateStr}T${timeStr}:00`);
-        return [-1, 0, 1].map(days => new Date(base.getTime() + days * 24 * 60 * 60 * 1000));
-      });
-
-      const minMs = viewingWorkday?.clockIn ? viewingWorkday.clockIn.getTime() + 60 * 1000 : -Infinity;
-      const maxMs = viewingWorkday?.clockOut ? viewingWorkday.clockOut.getTime() - 60 * 1000 : Infinity;
-      const inShift = candidates.filter(candidate => candidate.getTime() >= minMs && candidate.getTime() <= maxMs);
-      const pool = inShift.length > 0 ? inShift : candidates;
-
-      return pool.reduce((best, candidate) => (
-        Math.abs(candidate.getTime() - originalTs.getTime()) < Math.abs(best.getTime() - originalTs.getTime())
-          ? candidate
-          : best
-      ));
-    };
-
-    const hasStart = !!(editingBreak.start && /^\d{2}:\d{2}$/.test(editBreakStart));
-    const hasEnd = !!(editingBreak.end && /^\d{2}:\d{2}$/.test(editBreakEnd));
-
+    const { start, end } = editingBreak;
+    const clockIn = viewingWorkday?.clockIn;
+    const before = viewingWorkday?.clockOut;
+    const hasStart = !!(start && /^\d{2}:\d{2}$/.test(editBreakStart));
+    const hasEnd = !!(end && /^\d{2}:\d{2}$/.test(editBreakEnd));
     const newStartTs = hasStart
-      ? toBreakEditTs(editBreakStart, editingBreak.start!)
-      : (editingBreak.start ? new Date(editingBreak.start.timestamp) : null);
+      ? await resolvePunch({ label: "Break start", date: start.date, time: editBreakStart, original: start.timestamp, clockIn, before })
+      : start ? new Date(start.timestamp) : null;
+    if (hasStart && !newStartTs) return;
     const newEndTs = hasEnd
-      ? toBreakEditTs(editBreakEnd, editingBreak.end!)
-      : (editingBreak.end ? new Date(editingBreak.end.timestamp) : null);
+      ? await resolvePunch({ label: "Break end", date: end.date, time: editBreakEnd, original: end.timestamp, clockIn, after: newStartTs, before })
+      : end ? new Date(end.timestamp) : null;
+    if (hasEnd && !newEndTs) return;
 
     // Validation: Break end must be after break start
     if (newStartTs && newEndTs && newEndTs.getTime() <= newStartTs.getTime()) {
@@ -777,20 +700,12 @@ export default function Timesheets() {
     if (!addingNewBreak || !newBreakStartTime || !newBreakEndTime) return;
     if (!/^\d{2}:\d{2}$/.test(newBreakStartTime) || !/^\d{2}:\d{2}$/.test(newBreakEndTime)) return;
 
-    // Validate break is within clock-in / clock-out with 1-minute buffer.
-    // Use full Date math (not HH:mm string compare) so overnight shifts work
-    // (e.g. break 23:00 -> 01:00 on a shift that crosses midnight).
+    const { clockIn, clockOut: before } = addingNewBreak;
     const dateStr = addingNewBreak.entries.find(e => e.type === "clock-in")?.date || format(activeDay, "yyyy-MM-dd");
-    const toBreakTs = (timeStr: string): Date => {
-      const naive = new Date(`${dateStr}T${timeStr}:00`);
-      // Overnight shift: if the entered time-of-day is earlier than the clock-in, it belongs to the next calendar day.
-      if (addingNewBreak.clockIn && naive.getTime() < addingNewBreak.clockIn.getTime()) {
-        return new Date(naive.getTime() + 24 * 60 * 60 * 1000);
-      }
-      return naive;
-    };
-    const breakStartTs = toBreakTs(newBreakStartTime);
-    const breakEndTs = toBreakTs(newBreakEndTime);
+    const breakStartTs = await resolvePunch({ label: "Break start", date: dateStr, time: newBreakStartTime, clockIn, before });
+    if (!breakStartTs) return;
+    const breakEndTs = await resolvePunch({ label: "Break end", date: dateStr, time: newBreakEndTime, clockIn, after: breakStartTs, before });
+    if (!breakEndTs) return;
 
     if (breakEndTs.getTime() <= breakStartTs.getTime()) {
       toast({ title: "Invalid Time", description: "Break end must be after break start.", variant: "destructive" });
@@ -837,25 +752,12 @@ export default function Timesheets() {
     }
   };
 
-  const handleAddClockOut = () => {
-    if (!addingClockOut || !clockOutTime || !/^\d{2}:\d{2}$/.test(clockOutTime)) return;
-    const dateStr = addingClockOut.entries.find(e => e.type === "clock-in")?.date || format(activeDay, "yyyy-MM-dd");
-    addEntryMutation.mutate(
-      { employeeId: addingClockOut.employee.id, type: "clock-out", date: dateStr, timestamp: new Date(`${dateStr}T${clockOutTime}:00`).toISOString() },
-      {
-        onSuccess: () => {
-          setAddingClockOut(null); setClockOutTime(""); setSelectedWorkday(null);
-          toast({ title: "Success", description: "Clock out added" });
-        }
-      }
-    );
-  };
-
-  const handleAddClockOutClick = (emp: Employee, dateStr: string, clockIn: Date | null, selectedTime: string) => {
+  const handleAddClockOutClick = async (emp: Employee, dateStr: string, clockIn: Date | null, selectedTime: string) => {
     if (!clockIn) return;
-    const isOvernight = selectedTime < format(clockIn, "HH:mm");
-    const clockOutDateStr = isOvernight ? format(addDays(parseISO(dateStr), 1), "yyyy-MM-dd") : dateStr;
-    const clockOutDateTime = new Date(`${clockOutDateStr}T${selectedTime}:00`);
+    const lastBreak = viewingWorkday?.entries.filter(e => e.type === "break-start" || e.type === "break-end").at(-1);
+    const clockOutDateTime = await resolvePunch({ label: "Clock out", date: dateStr, time: selectedTime, clockIn,
+      after: lastBreak ? new Date(lastBreak.timestamp) : null });
+    if (!clockOutDateTime) return;
     const clockOutTimestamp = clockOutDateTime.toISOString();
     const clockInTs = clockIn.getTime();
     const clockOutTs = clockOutDateTime.getTime();
@@ -863,7 +765,7 @@ export default function Timesheets() {
 
     const empEntries = employeeEntriesById.get(emp.id) || [];
     const allSessions = processEntriesForEmployee(emp, empEntries, paidBreakMinutes);
-    const relevantSessions = getRelevantSessions(allSessions, dateStr);
+    const relevantSessions = getRelevantSessions(allSessions, dateStr, zone);
     const conflictSession = relevantSessions.find(session => {
       if (!session.clockIn || session.clockIn.getTime() === clockInTs) return false;
       const sStart = session.clockIn.getTime();
@@ -873,8 +775,8 @@ export default function Timesheets() {
 
     if (conflictSession) {
       const conflictLabel = conflictSession.clockOut
-        ? `${format(conflictSession.clockIn!, "HH:mm")} - ${format(conflictSession.clockOut, "HH:mm")}`
-        : `${format(conflictSession.clockIn!, "HH:mm")} (still open)`;
+        ? `${labelOf(conflictSession.clockIn!)} - ${labelOf(conflictSession.clockOut)}`
+        : `${labelOf(conflictSession.clockIn!)} (still open)`;
       toast({
         title: "Conflicting Timesheet",
         description: `Cannot set this clock-out time because it would overlap with an existing shift from ${conflictLabel}. Please choose a different time or delete the conflicting shift first.`,
@@ -913,18 +815,32 @@ export default function Timesheets() {
     const roleToSave = newTimesheetRole || undefined;
 
     const hasClockOut = !!(newTimesheetClockOut && /^\d{2}:\d{2}$/.test(newTimesheetClockOut));
-    const isOvernight = hasClockOut && newTimesheetClockOut < newTimesheetClockIn;
-    const clockOutDateStr = isOvernight ? format(addDays(parseISO(dateStr), 1), "yyyy-MM-dd") : dateStr;
-    const clockInTimestamp = new Date(`${dateStr}T${newTimesheetClockIn}:00`).toISOString();
-    const clockOutTimestamp = hasClockOut
-      ? new Date(`${clockOutDateStr}T${newTimesheetClockOut}:00`).toISOString()
+    const clockIn = await resolvePunch({ label: "Clock in", date: dateStr, time: newTimesheetClockIn });
+    if (!clockIn) return;
+    const clockOut = hasClockOut
+      ? await resolvePunch({ label: "Clock out", date: dateStr, time: newTimesheetClockOut, clockIn })
       : null;
+    if (hasClockOut && !clockOut) return;
+    const clockInTimestamp = clockIn.toISOString();
+    const clockOutTimestamp = clockOut?.toISOString() ?? null;
+    let breakTimes: { start: string; end: string } | undefined;
+    if (newTimesheetBreakStart || newTimesheetBreakEnd) {
+      if (!newTimesheetBreakStart || !newTimesheetBreakEnd) {
+        toast({ title: "Enter both break times", variant: "destructive" });
+        return;
+      }
+      const start = await resolvePunch({ label: "Break start", date: dateStr, time: newTimesheetBreakStart, clockIn, before: clockOut });
+      if (!start) return;
+      const end = await resolvePunch({ label: "Break end", date: dateStr, time: newTimesheetBreakEnd, clockIn, after: start, before: clockOut });
+      if (!end) return;
+      breakTimes = { start: start.toISOString(), end: end.toISOString() };
+    }
 
     const doAdd = async (finalClockOutTs: string | null) => {
       await addEntryMutation.mutateAsync({ employeeId: empId, type: "clock-in", date: dateStr, timestamp: clockInTimestamp, role: roleToSave });
-      if (newTimesheetBreakStart && newTimesheetBreakEnd && /^\d{2}:\d{2}$/.test(newTimesheetBreakStart) && /^\d{2}:\d{2}$/.test(newTimesheetBreakEnd)) {
-        await addEntryMutation.mutateAsync({ employeeId: empId, type: "break-start", date: dateStr, timestamp: new Date(`${dateStr}T${newTimesheetBreakStart}:00`).toISOString() });
-        await addEntryMutation.mutateAsync({ employeeId: empId, type: "break-end", date: dateStr, timestamp: new Date(`${dateStr}T${newTimesheetBreakEnd}:00`).toISOString() });
+      if (breakTimes) {
+        await addEntryMutation.mutateAsync({ employeeId: empId, type: "break-start", date: dateStr, timestamp: breakTimes.start });
+        await addEntryMutation.mutateAsync({ employeeId: empId, type: "break-end", date: dateStr, timestamp: breakTimes.end });
       }
       if (finalClockOutTs) {
         await addEntryMutation.mutateAsync({ employeeId: empId, type: "clock-out", date: dateStr, timestamp: finalClockOutTs });
@@ -939,7 +855,7 @@ export default function Timesheets() {
       const clockInTs = new Date(clockInTimestamp).getTime();
       const empEntries = employeeEntriesById.get(empId) || [];
       const allSessions = processEntriesForEmployee(emp, empEntries, paidBreakMinutes);
-      const relevantSessions = getRelevantSessions(allSessions, dateStr);
+      const relevantSessions = getRelevantSessions(allSessions, dateStr, zone);
 
       const insideExistingShift = relevantSessions.find(session => {
         if (!session.clockIn) return false;
@@ -949,8 +865,8 @@ export default function Timesheets() {
       });
       if (insideExistingShift) {
         const conflictLabel = insideExistingShift.clockOut
-          ? `${format(insideExistingShift.clockIn!, "HH:mm")} - ${format(insideExistingShift.clockOut, "HH:mm")}`
-          : `${format(insideExistingShift.clockIn!, "HH:mm")} (still open)`;
+          ? `${labelOf(insideExistingShift.clockIn!)} - ${labelOf(insideExistingShift.clockOut)}`
+          : `${labelOf(insideExistingShift.clockIn!)} (still open)`;
         toast({
           title: "Conflicting Timesheet",
           description: `Cannot add this shift because the clock-in time falls inside an existing shift from ${conflictLabel}. Please adjust the time or delete the conflicting shift first.`,
@@ -963,15 +879,15 @@ export default function Timesheets() {
         session.clockIn &&
         (session.status === "working" || session.status === "on-break") &&
         session.clockIn.getTime() < clockInTs &&
-        format(session.clockIn, "yyyy-MM-dd") === dateStr
+        localClock(session.clockIn, zone).date === dateStr
       );
       const hasNewerSession = !openSession && relevantSessions.some(session =>
         session.clockIn && session.clockIn.getTime() > clockInTs
       );
 
       if (openSession) {
-        const existingLabel = format(openSession.clockIn!, "HH:mm");
-        const newLabel = format(new Date(clockInTimestamp), "HH:mm");
+        const existingLabel = labelOf(openSession.clockIn!);
+        const newLabel = labelOf(new Date(clockInTimestamp));
         setShiftWarning({
           title: "Session Already In Progress",
           description: `There is already an open session starting at ${existingLabel}. Adding another without a clock-out will leave both as 'Incomplete'.`,
@@ -1014,7 +930,7 @@ export default function Timesheets() {
 
     const empEntries = employeeEntriesById.get(empId) || [];
     const allSessions = processEntriesForEmployee(emp, empEntries, paidBreakMinutes);
-    const relevantSessions = getRelevantSessions(allSessions, dateStr);
+    const relevantSessions = getRelevantSessions(allSessions, dateStr, zone);
     const conflictSession = relevantSessions.find(session => {
       if (!session.clockIn) return false;
       const sStart = session.clockIn.getTime();
@@ -1024,8 +940,8 @@ export default function Timesheets() {
 
     if (conflictSession) {
       const conflictLabel = conflictSession.clockOut
-        ? `${format(conflictSession.clockIn!, "HH:mm")} - ${format(conflictSession.clockOut, "HH:mm")}`
-        : `${format(conflictSession.clockIn!, "HH:mm")} (still open)`;
+        ? `${labelOf(conflictSession.clockIn!)} - ${labelOf(conflictSession.clockOut)}`
+        : `${labelOf(conflictSession.clockIn!)} (still open)`;
       toast({
         title: "Conflicting Timesheet",
         description: `Cannot add this shift because it overlaps with an existing shift from ${conflictLabel}. Please adjust the times or delete the conflicting shift first.`,
@@ -1079,6 +995,7 @@ export default function Timesheets() {
       }
 
       await exportTimesheetPDF(start, end, rangeLabel, exportEntries, visibleEmployees, selectedExportIds, paidBreakMinutes, {
+        zone,
         showScheduledComparison: exportShowScheduled,
         employeeNotes: exportShowNotes
           ? alignNoteWorkdays(await fetchEmployeeNotes(queryStartStr, queryEndStr), exportEntries)
@@ -1237,7 +1154,7 @@ export default function Timesheets() {
         {viewMode === "week" && (
           <div className="grid grid-cols-7 gap-1.5">
             {weekDays.map(day => {
-              const dayIsToday = isToday(day);
+              const dayIsToday = isSameDay(day, today);
               const dayIsSelected = isSameDay(day, selectedDay);
               return (
                 <button
@@ -1534,6 +1451,7 @@ export default function Timesheets() {
                     ) : (
                       <div className="font-medium">{formatMinutes(netWorkedMinutes)} ({formatHoursDecimal(netWorkedMinutes)} h)</div>
                     )}
+                    {clockIn && clockOut && <ClockChange minutes={clockChange(clockIn, clockOut, zone)} />}
                   </div>
                   <div>
                     <div className="text-xs text-muted-foreground mb-0.5">Break</div>
@@ -1568,8 +1486,8 @@ export default function Timesheets() {
                           <Button variant="ghost" size="icon" className="h-6 w-6"
                             onClick={() => {
                               setEditingShift(viewingWorkday);
-                              setEditShiftClockIn(clockIn ? format(clockIn, "HH:mm") : "");
-                              setEditShiftClockOut(clockOut ? format(clockOut, "HH:mm") : "");
+                              setEditShiftClockIn(clockIn ? timeOf(clockIn) : "");
+                              setEditShiftClockOut(clockOut ? timeOf(clockOut) : "");
                             }}
                             data-testid="button-edit-shift-time"
                           >
@@ -1589,7 +1507,7 @@ export default function Timesheets() {
                           )}
                           {!clockOut && (
                             <Button variant="outline" size="sm" className="h-6 text-xs px-2"
-                              onClick={() => openClock(clockIn ? format(clockIn, "HH:mm") : format(new Date(), "HH:mm"), (v) => {
+                              onClick={() => openClock(clockIn ? timeOf(clockIn) : timeOf(new Date()), (v) => {
                                 handleAddClockOutClick(emp, dateStr, clockIn, v);
                               })}
                               data-testid="button-add-clock-out"
@@ -1599,15 +1517,15 @@ export default function Timesheets() {
                           )}
                         </div>
                       </div>
-                      <div className="flex items-center gap-3">
+                      <div className="flex flex-wrap items-center gap-3">
                         <div>
                           <div className="text-xs text-muted-foreground mb-0.5">Clock In</div>
-                          <div className="font-medium font-mono">{clockIn ? format(clockIn, "HH:mm") : "-"}</div>
+                          <div className="font-medium font-mono">{clockIn ? punchLabel(clockIn, zone) : "-"}</div>
                         </div>
                         <div className="text-muted-foreground mt-3">{"->"}</div>
                         <div>
                           <div className="text-xs text-muted-foreground mb-0.5">Clock Out</div>
-                          <div className="font-medium font-mono">{clockOut ? format(clockOut, "HH:mm") : "-"}</div>
+                          <div className="font-medium font-mono">{clockOut ? punchLabel(clockOut, zone) : "-"}</div>
                         </div>
                       </div>
                     </div>
@@ -1645,8 +1563,8 @@ export default function Timesheets() {
                                     if (!bp.end) return;
                                     const breakEnd = bp.end;
                                     setEditingBreak({ start: bp.start, end: breakEnd });
-                                    setEditBreakStart(format(new Date(bp.start.timestamp), "HH:mm"));
-                                    setEditBreakEnd(format(new Date(breakEnd.timestamp), "HH:mm"));
+                                    setEditBreakStart(timeOf(new Date(bp.start.timestamp)));
+                                    setEditBreakEnd(timeOf(new Date(breakEnd.timestamp)));
                                   }}
                                   data-testid={`button-edit-break-${idx}`}
                                 >
@@ -1662,28 +1580,19 @@ export default function Timesheets() {
                               {!bp.end && (
                                 <Button variant="outline" size="sm" className="h-6 text-xs px-2"
                                   onClick={() => {
-                                    const breakStartStr = format(new Date(bp.start.timestamp), "HH:mm");
-                                    openClock(format(new Date(), "HH:mm"), (v) => {
-                                      if (v <= breakStartStr) {
-                                        toast({ title: "Invalid Time", description: "Break end must be after break start.", variant: "destructive" });
-                                        return;
-                                      }
-                                      const clockOutStr = clockOut ? format(clockOut, "HH:mm") : null;
-                                      if (clockOutStr && v >= clockOutStr) {
-                                        toast({ title: "Invalid Time", description: "Break must end at least 1 minute before clock-out.", variant: "destructive" });
-                                        return;
-                                      }
+                                    const start = new Date(bp.start.timestamp);
+                                    openClock(timeOf(new Date()), async (v) => {
+                                      const end = await resolvePunch({ label: "Break end", date: dateStr, time: v, clockIn, after: start, before: clockOut });
+                                      if (!end) return;
                                       const otherBreaks = getBreakPairs(dayEntries, clockIn, clockOut)
                                         .filter(p => p.start.id !== bp.start.id && p.end);
                                       for (const other of otherBreaks) {
-                                        const otherStart = format(new Date(other.start.timestamp), "HH:mm");
-                                        const otherEnd = format(new Date(other.end!.timestamp), "HH:mm");
-                                        if (breakStartStr <= otherEnd && v >= otherStart) {
+                                        if (start <= new Date(other.end!.timestamp) && end >= new Date(other.start.timestamp)) {
                                           toast({ title: "Invalid Time", description: "This break would overlap with another break in the same shift.", variant: "destructive" });
                                           return;
                                         }
                                       }
-                                      addEntryMutation.mutate({ employeeId: emp.id, type: "break-end", date: dateStr, timestamp: new Date(`${dateStr}T${v}:00`).toISOString() });
+                                      addEntryMutation.mutate({ employeeId: emp.id, type: "break-end", date: dateStr, timestamp: end.toISOString() });
                                     });
                                   }}
                                   data-testid={`button-add-break-end-${idx}`}
@@ -1696,12 +1605,12 @@ export default function Timesheets() {
                           <div className="flex items-center gap-3">
                             <div>
                               <div className="text-xs text-muted-foreground mb-0.5">Start</div>
-                              <div className="font-medium font-mono">{format(new Date(bp.start.timestamp), "HH:mm")}</div>
+                              <div className="font-medium font-mono">{punchLabel(new Date(bp.start.timestamp), zone)}</div>
                             </div>
                             <div className="text-muted-foreground mt-3">{"->"}</div>
                             <div>
                               <div className="text-xs text-muted-foreground mb-0.5">End</div>
-                              <div className="font-medium font-mono">{bp.end ? format(new Date(bp.end.timestamp), "HH:mm") : "-"}</div>
+                              <div className="font-medium font-mono">{bp.end ? punchLabel(new Date(bp.end.timestamp), zone) : "-"}</div>
                             </div>
                           </div>
                         </div>
@@ -1979,7 +1888,7 @@ export default function Timesheets() {
               <div className="space-y-2">
                 <Label>Clock In / Clock Out</Label>
                 <TimeRangeInput startValue={editShiftClockIn} endValue={editShiftClockOut} onStartChange={setEditShiftClockIn} onEndChange={setEditShiftClockOut} startTestId="input-edit-shift-clock-in" endTestId="input-edit-shift-clock-out" />
-                {/^\d{2}:\d{2}$/.test(editShiftClockOut) && editShiftClockOut < editShiftClockIn && (
+                {isNextDay(editingShift.entries.find(e => e.type === "clock-in")?.date ?? toDateKey(activeDay), editShiftClockIn, editShiftClockOut, zone) && (
                   <p className="text-xs text-amber-600 dark:text-amber-400">Overnight shift - clock out will be saved as the next day.</p>
                 )}
               </div>
@@ -2056,9 +1965,9 @@ export default function Timesheets() {
             The time you entered conflicts with an existing break{" "}
             {breakOverlapWarning && (
               <span className="font-medium text-foreground">
-                {format(new Date(breakOverlapWarning.conflicting.start.timestamp), "HH:mm")}
+                {labelOf(new Date(breakOverlapWarning.conflicting.start.timestamp))}
                 {breakOverlapWarning.conflicting.end
-                  ? ` - ${format(new Date(breakOverlapWarning.conflicting.end.timestamp), "HH:mm")}`
+                  ? ` - ${labelOf(new Date(breakOverlapWarning.conflicting.end.timestamp))}`
                   : ""}
               </span>
             )}
@@ -2078,8 +1987,8 @@ export default function Timesheets() {
                 const bp = breakOverlapWarning.conflicting;
                 setBreakOverlapWarning(null);
                 setEditingBreak({ start: bp.start, end: bp.end });
-                setEditBreakStart(format(new Date(bp.start.timestamp), "HH:mm"));
-                setEditBreakEnd(bp.end ? format(new Date(bp.end.timestamp), "HH:mm") : "");
+                setEditBreakStart(timeOf(new Date(bp.start.timestamp)));
+                setEditBreakEnd(bp.end ? timeOf(new Date(bp.end.timestamp)) : "");
               }}
               data-testid="button-overlap-edit-existing"
             >
@@ -2100,7 +2009,7 @@ export default function Timesheets() {
               <p className="text-sm text-muted-foreground">
                 This will delete only the clock-out at{" "}
                 <span className="font-medium text-foreground">
-                  {format(new Date(deletingClockOut.entry.timestamp), "HH:mm")}
+                  {labelOf(new Date(deletingClockOut.entry.timestamp))}
                 </span>
                 .
               </p>
@@ -2168,8 +2077,8 @@ export default function Timesheets() {
             Are you sure you want to delete this break?{" "}
             {deletingBreak && (
               <span className="font-medium text-foreground">
-                {format(new Date(deletingBreak.start.timestamp), "HH:mm")}
-                {deletingBreak.end ? ` - ${format(new Date(deletingBreak.end.timestamp), "HH:mm")}` : ""}
+                {labelOf(new Date(deletingBreak.start.timestamp))}
+                {deletingBreak.end ? ` - ${labelOf(new Date(deletingBreak.end.timestamp))}` : ""}
               </span>
             )}
             {" "}This cannot be undone.
@@ -2238,15 +2147,15 @@ export default function Timesheets() {
               <p className="text-sm text-muted-foreground">
                 The edited time overlaps with an existing shift from{" "}
                 <span className="font-medium text-foreground">
-                  {format(mergeDialog.conflictSession.clockIn!, "HH:mm")}
-                  {mergeDialog.conflictSession.clockOut ? ` - ${format(mergeDialog.conflictSession.clockOut, "HH:mm")}` : " (open)"}
+                  {labelOf(mergeDialog.conflictSession.clockIn!)}
+                  {mergeDialog.conflictSession.clockOut ? ` - ${labelOf(mergeDialog.conflictSession.clockOut)}` : " (open)"}
                 </span>
                 .
               </p>
               <p className="text-sm text-muted-foreground">
                 Would you like to combine them into one shift ending at{" "}
                 <span className="font-medium text-foreground">
-                  {format(new Date(mergeDialog.mergedClockOutTs), "HH:mm")}
+                  {labelOf(new Date(mergeDialog.mergedClockOutTs))}
                 </span>
                 ?
               </p>
@@ -2258,6 +2167,8 @@ export default function Timesheets() {
           )}
         </DialogContent>
       </Dialog>
+
+      {timeQuestion}
 
       {/* Direct Clock Picker - only for single-action adds (Add Clock Out, Add End Break, Add Break) */}
       <ClockPickerDialog
@@ -2387,7 +2298,7 @@ export default function Timesheets() {
                 <div className="space-y-2">
                   <Label>Shift Time</Label>
                   <TimeRangeInput startValue={newTimesheetClockIn} endValue={newTimesheetClockOut} onStartChange={setNewTimesheetClockIn} onEndChange={setNewTimesheetClockOut} startTestId="input-timesheet-clock-in" endTestId="input-timesheet-clock-out" />
-                  {/^\d{2}:\d{2}$/.test(newTimesheetClockOut) && newTimesheetClockOut < newTimesheetClockIn
+                  {isNextDay(newTimesheetDate, newTimesheetClockIn, newTimesheetClockOut, zone)
                     ? <p className="text-xs text-amber-600 dark:text-amber-400">Overnight shift - clock out will be saved as the next day.</p>
                     : <p className="text-xs text-muted-foreground">Clock out is optional</p>
                   }
@@ -2429,8 +2340,8 @@ export default function Timesheets() {
             const gapHours = Math.floor(gapMinutes / 60);
             const gapMins = gapMinutes % 60;
             const gapLabel = gapHours > 0 ? `${gapHours}h ${gapMins}m` : `${gapMins}m`;
-            const clockOutTime = format(new Date(clockOutEntry.timestamp), "HH:mm");
-            const nowTime = format(new Date(), "HH:mm");
+            const clockOutTime = labelOf(new Date(clockOutEntry.timestamp));
+            const nowTime = labelOf(new Date());
             return (
               <div className="space-y-4">
                 <p className="text-sm text-muted-foreground">

@@ -15,7 +15,7 @@
     "test:access": "tsx --test tests/access-boundaries.test.ts tests/kiosk-offline.test.ts",
     "test:timesheet-engine": "tsx tests/timesheet-session-engine.test.ts",
     "test:dashboard-clock": "tsx tests/dashboard-clock-status.test.ts",
-    "test:clock-rounding": "tsx --test tests/clock-rounding.test.ts",
+    "test:clock-rounding": "tsx --test tests/clock-rounding.test.ts tests/clock-change.test.ts",
     "test:schedule-order": "tsx --test tests/schedule-order.test.ts",
     "test:schedule-week": "tsx --test tests/schedule-week.test.ts",
     "test:steepin-theme": "tsx --test tests/steepin-theme.test.ts",

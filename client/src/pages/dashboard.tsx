@@ -1,7 +1,10 @@
 import { useMemo, useState, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "wouter";
-import { format, differenceInMinutes, parseISO, addDays } from "date-fns";
+import { format, differenceInMinutes, parseISO } from "date-fns";
+import { ClockChange } from "@/components/clock-change";
+import { calendarDay, clockChange, minuteStart, localClock, scheduleWindow } from "@shared/shift-time";
+import { useAuth } from "@/lib/auth";
 import type { Shift, Employee, TimeEntry } from "@shared/schema";
 import { apiRequest } from "@/lib/queryClient";
 import { Card } from "@/components/ui/card";
@@ -82,23 +85,10 @@ function NoBreakWarningBadge({ warning, isDone }: { warning: NoBreakWarning; isD
   );
 }
 
-function StatusIndicator({ status }: { status: ClockStatus }) {
-  const [now, setNow] = useState(() => {
-    const d = new Date();
-    d.setSeconds(0, 0);
-    return d;
-  });
-
-  useEffect(() => {
-    const tick = () => {
-      const d = new Date();
-      d.setSeconds(0, 0);
-      setNow(d);
-    };
-    const id = setInterval(tick, 30000);
-    return () => clearInterval(id);
-  }, []);
-  
+function StatusIndicator({ status, now, zone }: { status: ClockStatus; now: Date; zone: string }) {
+  const change = "clockInTime" in status
+    ? clockChange(parseISO(status.clockInTime), "clockOutTime" in status ? parseISO(status.clockOutTime) : now, zone)
+    : 0;
   switch (status.kind) {
     case "on-time": {
       const rawMins = differenceInMinutes(now, parseISO(status.clockInTime));
@@ -109,8 +99,9 @@ function StatusIndicator({ status }: { status: ClockStatus }) {
       return (
         <div className="flex flex-col gap-0.5" data-testid="status-on-time">
           <div className="flex flex-col">
-            <span className="text-[11px] font-medium text-green-700 dark:text-green-400">Working ({format(parseISO(status.clockInTime), "HH:mm")})</span>
+            <span className="text-[11px] font-medium text-green-700 dark:text-green-400">Working ({localClock(parseISO(status.clockInTime), zone).time})</span>
             <span className="text-[10px] text-muted-foreground">Working {h > 0 ? `${h}h ` : ""}{m}m</span>
+            <ClockChange minutes={change} />
           </div>
           <div className="flex items-center gap-1 mt-1">
             <BreakBadge breakInfo={status.breakInfo} hasWarning={hasWarning} />
@@ -128,8 +119,9 @@ function StatusIndicator({ status }: { status: ClockStatus }) {
       return (
         <div className="flex flex-col gap-0.5" data-testid="status-clocked-late">
           <div className="flex flex-col">
-            <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400">Late ({format(parseISO(status.clockInTime), "HH:mm")})</span>
+            <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400">Late ({localClock(parseISO(status.clockInTime), zone).time})</span>
             <span className="text-[10px] text-muted-foreground">Working {h > 0 ? `${h}h ` : ""}{m}m</span>
+            <ClockChange minutes={change} />
           </div>
           <div className="flex items-center gap-1 mt-1">
             <BreakBadge breakInfo={status.breakInfo} hasWarning={hasWarning} />
@@ -167,8 +159,9 @@ function StatusIndicator({ status }: { status: ClockStatus }) {
       return (
         <div className="flex flex-col gap-0.5" data-testid="status-clocked-out">
           <div className="flex flex-col">
-            <span className="text-[11px] text-foreground font-medium">{format(parseISO(status.clockInTime), "HH:mm")} - {format(parseISO(status.clockOutTime), "HH:mm")}</span>
+            <span className="text-[11px] text-foreground font-medium">{localClock(parseISO(status.clockInTime), zone).time} - {localClock(parseISO(status.clockOutTime), zone).time}</span>
             <span className="text-[10px] text-muted-foreground">Total: {h > 0 ? `${h}h ` : ""}{m}m</span>
+            <ClockChange minutes={change} />
           </div>
           <div className="flex items-center gap-1 mt-1">
             <BreakBadge breakInfo={status.breakInfo} hasWarning={hasWarning} isDone />
@@ -193,8 +186,9 @@ function StatusIndicator({ status }: { status: ClockStatus }) {
       return (
         <div className="flex flex-col gap-0.5" data-testid="status-working-no-schedule">
           <div className="flex flex-col">
-            <span className="text-[11px] font-medium text-green-700 dark:text-green-400">Working ({format(parseISO(status.clockInTime), "HH:mm")})</span>
+            <span className="text-[11px] font-medium text-green-700 dark:text-green-400">Working ({localClock(parseISO(status.clockInTime), zone).time})</span>
             <span className="text-[10px] text-muted-foreground">Working {h > 0 ? `${h}h ` : ""}{m}m</span>
+            <ClockChange minutes={change} />
           </div>
           <div className="flex items-center gap-1 mt-1">
             <BreakBadge breakInfo={status.breakInfo} hasWarning={hasWarning} />
@@ -211,8 +205,9 @@ function StatusIndicator({ status }: { status: ClockStatus }) {
       return (
         <div className="flex flex-col gap-0.5" data-testid="status-done-no-schedule">
           <div className="flex flex-col">
-            <span className="text-[11px] text-foreground font-medium">{format(parseISO(status.clockInTime), "HH:mm")} - {format(parseISO(status.clockOutTime), "HH:mm")}</span>
+            <span className="text-[11px] text-foreground font-medium">{localClock(parseISO(status.clockInTime), zone).time} - {localClock(parseISO(status.clockOutTime), zone).time}</span>
             <span className="text-[10px] text-muted-foreground">Total: {h > 0 ? `${h}h ` : ""}{m}m</span>
+            <ClockChange minutes={change} />
           </div>
           <div className="flex items-center gap-1 mt-1">
             <BreakBadge breakInfo={status.breakInfo} hasWarning={hasWarning} isDone />
@@ -237,15 +232,21 @@ export default function Dashboard() {
     queryKey: ["/api/employees"],
   });
 
-  const [todayStr, setTodayStr] = useState(() => format(new Date(), "yyyy-MM-dd"));
+  const { zone } = useAuth();
+  const [now, setNow] = useState(() => minuteStart(new Date()));
   useEffect(() => {
-    const id = setInterval(() => {
-      const next = format(new Date(), "yyyy-MM-dd");
-      setTodayStr((prev) => (prev === next ? prev : next));
-    }, 60000);
-    return () => clearInterval(id);
+    const tick = () => setNow(minuteStart(new Date()));
+    const id = setInterval(tick, 30000);
+    window.addEventListener("focus", tick);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(id);
+      window.removeEventListener("focus", tick);
+      document.removeEventListener("visibilitychange", tick);
+    };
   }, []);
-  const yesterdayStr = useMemo(() => format(addDays(parseISO(todayStr), -1), "yyyy-MM-dd"), [todayStr]);
+  const todayStr = localClock(now, zone).date;
+  const yesterdayStr = calendarDay(todayStr, -1);
 
   const { data: shifts = [], isLoading: shiftsLoading } = useQuery<Shift[]>({
     queryKey: ["/api/shifts", "range", yesterdayStr, todayStr],
@@ -310,35 +311,13 @@ export default function Dashboard() {
     return map;
   }, [todayEntries, openSessionEntries]);
 
-  const [now, setNow] = useState(() => {
-    const d = new Date();
-    d.setSeconds(0, 0);
-    return d;
-  });
-
-  useEffect(() => {
-    const tick = () => {
-      const d = new Date();
-      d.setSeconds(0, 0);
-      setNow(d);
-    };
-    const id = setInterval(tick, 30000);
-    return () => clearInterval(id);
-  }, []);
-
-  const todayShifts = useMemo(() => {
-    const nowMinutes = now.getHours() * 60 + now.getMinutes();
-    return shifts.filter((s) => {
-      if (!employeeMap.has(s.employeeId)) return false;
-      if (s.date === todayStr) return true;
-      if (s.date !== yesterdayStr) return false;
-      // Include yesterday's overnight shifts only while they are still in their after-midnight window.
-      const startMinutes = Number(s.startTime.slice(0, 2)) * 60 + Number(s.startTime.slice(3, 5));
-      const endMinutes = Number(s.endTime.slice(0, 2)) * 60 + Number(s.endTime.slice(3, 5));
-      const isOvernight = endMinutes <= startMinutes;
-      return isOvernight && nowMinutes < endMinutes;
-    });
-  }, [shifts, employeeMap, todayStr, yesterdayStr, now]);
+  const windows = useMemo(() => new Map(shifts.map(s => [s.id, scheduleWindow(s, zone)])), [shifts, zone]);
+  const todayShifts = useMemo(() => shifts.filter(s => {
+    if (!employeeMap.has(s.employeeId)) return false;
+    if (s.date === todayStr) return true;
+    const window = windows.get(s.id);
+    return s.date === yesterdayStr && window?.overnight && now < window.end;
+  }), [shifts, employeeMap, todayStr, yesterdayStr, windows, now]);
 
   const flowRows: FlowRow[] = useMemo(() => {
     const rows: FlowRow[] = [];
@@ -352,11 +331,7 @@ export default function Dashboard() {
       shiftsByEmployee.set(shift.employeeId, list);
     });
 
-    const toMinutes = (t: string) => {
-      const [h, m] = t.split(":").map(Number);
-      return h * 60 + m;
-    };
-    const nowMinutes = now.getHours() * 60 + now.getMinutes();
+    const startOf = (s: Shift) => windows.get(s.id)?.start.getTime() ?? Infinity;
 
     // For each employee with shifts today, emit ONE row with the best matching shift
     shiftsByEmployee.forEach((empShifts, employeeId) => {
@@ -377,31 +352,27 @@ export default function Dashboard() {
       if (empShifts.length === 1) {
         bestShift = empShifts[0];
       } else if (isActive && lastClockIn) {
-        // Pick the shift whose startTime is closest to (but not after) the clock-in time
-        const clockInMinutes = new Date(lastClockIn.timestamp).getHours() * 60 + new Date(lastClockIn.timestamp).getMinutes();
-        bestShift = empShifts.reduce((best, s) => {
-          const sStart = toMinutes(s.startTime);
-          const bestStart = toMinutes(best.startTime);
-          // Prefer shift that started closest before or at the clock-in time
-          const sDiff = Math.abs(sStart - clockInMinutes);
-          const bestDiff = Math.abs(bestStart - clockInMinutes);
-          return sDiff < bestDiff ? s : best;
-        });
+        const clockIn = new Date(lastClockIn.timestamp).getTime();
+        bestShift = empShifts.reduce((best, s) =>
+          Math.abs(startOf(s) - clockIn) < Math.abs(startOf(best) - clockIn) ? s : best);
       } else {
         // Pick the shift that is current or next upcoming; if all past, pick the last one
-        const current = empShifts.find(s => toMinutes(s.startTime) <= nowMinutes && nowMinutes < toMinutes(s.endTime));
+        const current = empShifts.find(s => {
+          const window = windows.get(s.id);
+          return window && window.start <= now && now < window.end;
+        });
         if (current) {
           bestShift = current;
         } else {
           const upcoming = empShifts
-            .filter(s => toMinutes(s.startTime) > nowMinutes)
-            .sort((a, b) => toMinutes(a.startTime) - toMinutes(b.startTime))[0];
+            .filter(s => startOf(s) > now.getTime())
+            .sort((a, b) => startOf(a) - startOf(b))[0];
           bestShift = upcoming || empShifts[empShifts.length - 1];
         }
       }
 
       const empPaidBreak = emp.paidBreakMinutes != null ? emp.paidBreakMinutes : accountPaidBreakMinutes;
-      const statuses = getClockStatusForScheduled(bestShift, emp, entries, now, empPaidBreak);
+      const statuses = getClockStatusForScheduled(bestShift, emp, entries, now, empPaidBreak, zone);
       rows.push({ employee: emp, shift: bestShift, statuses });
     });
 
@@ -418,7 +389,7 @@ export default function Dashboard() {
     });
 
     return rows;
-  }, [todayShifts, employeeMap, entriesByEmployee, now, accountPaidBreakMinutes]);
+  }, [todayShifts, employeeMap, entriesByEmployee, now, accountPaidBreakMinutes, windows, zone]);
 
   const sortedRows = useMemo(() => {
     const priority: Record<string, number> = {
@@ -472,7 +443,7 @@ export default function Dashboard() {
         <Calendar className="w-5 h-5 text-primary" />
         <div>
           <h2 className="text-lg font-semibold" data-testid="text-dashboard-title">Dashboard</h2>
-          <p className="text-xs text-muted-foreground">{format(new Date(), "EEEE, MMMM d, yyyy")}</p>
+          <p className="text-xs text-muted-foreground">{format(parseISO(todayStr), "EEEE, MMMM d, yyyy")}</p>
         </div>
       </div>
 
@@ -560,7 +531,7 @@ export default function Dashboard() {
                                       <div className="absolute -inset-1 bg-green-500/20 rounded-full animate-ping" />
                                     )}
                                   </div>
-                                  <StatusIndicator status={status} />
+                                  <StatusIndicator status={status} now={now} zone={zone} />
                                 </div>
                               );
                             })}

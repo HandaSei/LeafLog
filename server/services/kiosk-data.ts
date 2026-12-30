@@ -29,6 +29,7 @@ export function kioskUser(account: Account) {
     role: account.role,
     employeeId: null,
     agencyName: account.agencyName,
+    timezone: account.timezone,
     email: null,
   };
 }

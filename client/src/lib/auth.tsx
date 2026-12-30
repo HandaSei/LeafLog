@@ -1,4 +1,5 @@
 import { createContext, useContext, useCallback, useState, useEffect, useRef } from "react";
+import { workZone } from "@shared/shift-time";
 import { useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient, onAuthError } from "@/lib/queryClient";
 import { API_BASE_URL } from "@/lib/api-base";
@@ -67,23 +68,6 @@ function saveCachedAuth(auth: AuthState | null) {
   } catch {}
 }
 
-function toLocalDateString(date: Date) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-function getDashboardBootstrapDates() {
-  const today = new Date();
-  const yesterday = new Date(today);
-  yesterday.setDate(today.getDate() - 1);
-  return {
-    today: toLocalDateString(today),
-    yesterday: toLocalDateString(yesterday),
-  };
-}
-
 // A cold start, a reconnect and a background 401 can all arrive together.
 // Share one recovery so they don't race to regenerate the same session.
 let verification: Promise<AuthState | null> | undefined;
@@ -114,11 +98,7 @@ async function fetchBootstrapWithTimeout(retryCount = 0, timeoutMs = BOOTSTRAP_T
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   
   try {
-    const dashboardDates = getDashboardBootstrapDates();
-    const params = new URLSearchParams({
-      dashboardToday: dashboardDates.today,
-      dashboardYesterday: dashboardDates.yesterday,
-    });
+    const params = new URLSearchParams({ deviceZone: workZone() });
     if (protocol) params.set("offline", protocol);
     const res = await fetch(`${API_BASE_URL}/api/bootstrap?${params.toString()}`, {
       credentials: "include",
@@ -227,6 +207,7 @@ interface AuthUser {
   employeeId: number | null;
   agencyName: string | null;
   email: string | null;
+  timezone?: string | null;
 }
 
 interface AuthState {
@@ -253,6 +234,8 @@ interface AuthContextType {
   isEmployee: boolean;
   isSteepIn: boolean;
   kioskSessionReady: boolean;
+  zone: string;
+  updateTimezone: (timezone: string) => void;
   isShadowAccount: boolean;
   login: (username: string, password: string) => Promise<void>;
   loginSteepIn: (username: string, password: string) => Promise<void>;
@@ -315,6 +298,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           !currentAuth !== !freshAuth || // One is null, other isn't
           (currentAuth?.authenticated !== freshAuth?.authenticated) ||
           (currentAuth?.user?.id !== freshAuth?.user?.id) ||
+          (currentAuth?.user?.timezone !== freshAuth?.user?.timezone) ||
           (currentAuth?.steepinMode !== freshAuth?.steepinMode);
         
         if (authChanged) {
@@ -597,6 +581,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     isEmployee: user?.role === "employee",
     isSteepIn: !!authState?.steepinMode,
     kioskSessionReady,
+    zone: workZone(user?.timezone),
+    updateTimezone: (timezone) => {
+      if (!user || !authState || timezone === user.timezone) return;
+      const next = { ...authState, user: { ...user, timezone } };
+      setAuthState(next);
+      saveCachedAuth(next);
+    },
     isShadowAccount: isShadow,
     login,
     loginSteepIn,

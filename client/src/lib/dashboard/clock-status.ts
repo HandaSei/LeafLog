@@ -1,4 +1,5 @@
-import { differenceInMinutes, parseISO } from "date-fns";
+import { differenceInMinutes } from "date-fns";
+import { endpointDelta, scheduleWindow, workZone } from "@shared/shift-time";
 import type { Employee, Shift, TimeEntry } from "@shared/schema";
 import {
   getBreakPairs,
@@ -78,12 +79,7 @@ function getProcessedWorkdays(
     .sort((a, b) => (a.clockIn?.getTime() ?? 0) - (b.clockIn?.getTime() ?? 0));
 }
 
-function getShiftStart(shift: Shift): Date {
-  return parseISO(`${typeof shift.date === "string" ? shift.date : toIso(shift.date).substring(0, 10)}T${shift.startTime}`);
-}
-
-function buildScheduledFallbackStatus(shift: Shift, now: Date): ClockStatus {
-  const shiftStart = getShiftStart(shift);
+function buildScheduledFallbackStatus(shiftStart: Date, now: Date): ClockStatus {
 
   if (now < shiftStart) {
     const minutesUntil = differenceInMinutes(shiftStart, now);
@@ -104,8 +100,10 @@ export function getClockStatusForScheduled(
   entries: TimeEntry[],
   now: Date,
   paidBreakMinutes?: number | null,
+  zone = workZone(),
 ): ClockStatus[] {
-  const shiftStart = getShiftStart(shift);
+  const planned = scheduleWindow(shift, zone);
+  if (!planned) return getClockStatusForUnscheduled(employee, entries, now, paidBreakMinutes);
   const statuses: ClockStatus[] = [];
 
   for (const workday of getProcessedWorkdays(employee, entries, now, paidBreakMinutes)) {
@@ -124,7 +122,7 @@ export function getClockStatusForScheduled(
     }
 
     if (workday.status === "working" || workday.status === "on-break") {
-      const minutesLate = differenceInMinutes(workday.clockIn, shiftStart);
+      const minutesLate = endpointDelta(workday.clockIn, planned.starts);
       const activeStatus: ClockStatus = minutesLate <= 5
         ? {
             kind: "on-time",
@@ -144,7 +142,7 @@ export function getClockStatusForScheduled(
   }
 
   if (statuses.length === 0) {
-    statuses.push(buildScheduledFallbackStatus(shift, now));
+    statuses.push(buildScheduledFallbackStatus(planned.start, now));
   }
 
   return statuses;

@@ -1,7 +1,7 @@
+import { calendarDay, localClock, workZone } from "@shared/shift-time";
 import { isSteepInThemeMode, scheduledThemes, type SteepInTheme } from "@shared/steepin-theme";
 import type { Router } from "express";
 import bcrypt from "bcryptjs";
-import { format, parseISO, subDays } from "date-fns";
 import { adminGiftSubscriptionSchema, breakPolicySchema, clockRoundingSettingsSchema, notificationSettingsSchema, steepInThemePatchSchema, type Account } from "@shared/schema";
 import { computeEffectiveSubscription } from "@shared/subscription";
 import { requireAuth, requireRole, requireSession } from "../auth";
@@ -441,14 +441,7 @@ export function registerManagementRoutes(router: Router) {
     }
     const accountId = req.session.userId;
     const isSteepInSession = req.session.steepinMode ?? false;
-    const dashboardToday =
-      typeof req.query.dashboardToday === "string" && DATE_ONLY_RE.test(req.query.dashboardToday)
-        ? req.query.dashboardToday
-        : format(new Date(), "yyyy-MM-dd");
-    const dashboardYesterday =
-      typeof req.query.dashboardYesterday === "string" && DATE_ONLY_RE.test(req.query.dashboardYesterday)
-        ? req.query.dashboardYesterday
-        : format(subDays(parseISO(dashboardToday), 1), "yyyy-MM-dd");
+    const deviceZone = typeof req.query.deviceZone === "string" ? req.query.deviceZone : undefined;
 
     // Start independent bootstrap queries early. Manager dashboard data begins as
     // soon as the account role is known; SteepIn recent entries begin as soon as
@@ -459,6 +452,12 @@ export function registerManagementRoutes(router: Router) {
       if (!account || isSteepInSession || (account.role !== "admin" && account.role !== "manager")) {
         return null;
       }
+      // Previous app shells send a date rather than a zone. Keep their dashboard cache keys intact.
+      const legacyToday = !deviceZone && typeof req.query.dashboardToday === "string" &&
+        DATE_ONLY_RE.test(req.query.dashboardToday) && Number.isFinite(Date.parse(req.query.dashboardToday))
+        ? req.query.dashboardToday : null;
+      const dashboardToday = legacyToday ?? localClock(Date.now(), workZone(account.timezone, deviceZone)).date;
+      const dashboardYesterday = calendarDay(dashboardToday, -1);
       const [dashboardShifts, dashboardEntries, dashboardOpenSessionEntries] = await Promise.all([
         storage.getShiftsByDateRange(accountId, dashboardYesterday, dashboardToday),
         storage.getTimeEntriesByDate(dashboardToday, accountId),
@@ -512,6 +511,7 @@ export function registerManagementRoutes(router: Router) {
       employeeId: account.employeeId ?? null,
       agencyName: account.agencyName ?? null,
       email: account.email ?? null,
+      timezone: account.timezone,
     };
     const isSteepIn = isSteepInSession;
     const employeesForResponse = await sanitizeEmployeesForRinseBreakPolicy(accountId, employees);
@@ -537,7 +537,7 @@ export function registerManagementRoutes(router: Router) {
     }
 
     if (isSteepIn) {
-      const todayStr = format(new Date(), "yyyy-MM-dd");
+      const todayStr = localClock(Date.now(), workZone(account.timezone, deviceZone)).date;
       const activeEmps = steepinEmployees;
 
       const empIds = activeEmps.map(e => e.id);

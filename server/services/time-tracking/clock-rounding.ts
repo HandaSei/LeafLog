@@ -1,39 +1,17 @@
 import type { Shift } from "@shared/schema";
+import { calendarDay, localClock, scheduleWindow, validZone } from "@shared/shift-time";
 
 const CLOCK_ROUNDING_WINDOW_MS = 5 * 60 * 1000;
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 type ClockAction = "clock-in" | "clock-out";
 type ScheduledShift = Pick<Shift, "date" | "startTime" | "endTime">;
 
-function getLocalClock(timezone: string) {
-  const options: Intl.DateTimeFormatOptions = {
-    year: "numeric", month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
-  };
-  let formatter: Intl.DateTimeFormat;
-  try {
-    formatter = new Intl.DateTimeFormat("en-GB", { ...options, timeZone: timezone });
-  } catch (error) {
-    if (!(error instanceof RangeError)) throw error;
-    formatter = new Intl.DateTimeFormat("en-GB", { ...options, timeZone: "UTC" });
-  }
-  return (timestamp: number) => {
-    const parts = Object.fromEntries(formatter.formatToParts(timestamp).map(({ type, value }) => [type, value]));
-    const date = `${parts.year}-${parts.month}-${parts.day}`;
-    const wallTime = Date.parse(`${date}T${parts.hour}:${parts.minute}:${parts.second}Z`);
-    return { date, wallTime, offset: wallTime - Math.floor(timestamp / 1000) * 1000 };
-  };
-}
-
 export function getClockRoundingShiftRange(type: ClockAction, actionTime: Date, timezone: string) {
-  const getLocal = getLocalClock(timezone);
+  const zone = validZone(timezone) ? timezone : "UTC";
   const actual = actionTime.getTime();
-  const firstDay = getLocal(actual - CLOCK_ROUNDING_WINDOW_MS).date;
-  const lastDay = getLocal(actual + CLOCK_ROUNDING_WINDOW_MS).date;
-  const from = type === "clock-in"
-    ? firstDay
-    : new Date(Date.parse(firstDay) - DAY_MS).toISOString().slice(0, 10);
+  const firstDay = localClock(actual - CLOCK_ROUNDING_WINDOW_MS, zone).date;
+  const lastDay = localClock(actual + CLOCK_ROUNDING_WINDOW_MS, zone).date;
+  const from = type === "clock-in" ? firstDay : calendarDay(firstDay, -1);
   return { from, to: lastDay };
 }
 
@@ -54,25 +32,16 @@ export function roundClockAction({
   previousTime?: Date;
 }) {
   const actual = actionTime.getTime();
-  const getLocal = getLocalClock(timezone);
-  // A repeated DST hour can have two valid instants. Check the offsets on both sides
-  // of the rounding window and accept only instants that match the scheduled wall time.
-  const offsets = new Set([
-    getLocal(actual - CLOCK_ROUNDING_WINDOW_MS).offset,
-    getLocal(actual).offset,
-    getLocal(actual + CLOCK_ROUNDING_WINDOW_MS).offset,
-  ]);
+  const zone = validZone(timezone) ? timezone : "UTC";
   let match: { time: number; distance: number; shift: ScheduledShift } | undefined;
   for (const shift of shifts) {
-    const start = Date.parse(`${shift.date}T${shift.startTime}Z`);
-    const end = Date.parse(`${shift.date}T${shift.endTime}Z`);
-    const wallTime = type === "clock-in" ? start : end + (end <= start ? DAY_MS : 0);
-    if (!Number.isFinite(wallTime)) continue;
-    for (const offset of offsets) {
-      const time = wallTime - offset;
+    const window = scheduleWindow(shift, zone);
+    if (!window) continue;
+    // A real punch identifies the correct occurrence even if the schedule cannot.
+    for (const endpoint of type === "clock-in" ? window.starts : window.ends) {
+      const time = endpoint.getTime();
       const distance = Math.abs(time - actual);
       if (distance > CLOCK_ROUNDING_WINDOW_MS || (match && distance >= match.distance)) continue;
-      if (getLocal(time).wallTime !== wallTime) continue;
       match = { time, distance, shift };
     }
   }

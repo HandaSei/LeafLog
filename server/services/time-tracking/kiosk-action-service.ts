@@ -1,8 +1,10 @@
-import { differenceInMinutes, format, parseISO } from "date-fns";
+import { differenceInMinutes } from "date-fns";
+import {
+  calendarDay, endpointDelta, gapMinutes, localClock, matchScheduledPunch, minutesFromStart, possibleTimes, scheduleWindow, workZone,
+} from "@shared/shift-time";
 import {
   OFFLINE_ACTION_MAX_DRIFT_MS,
   isOpenSessionEntryType,
-  timeStringToMinutes,
 } from "@shared/timekeeping";
 import { broadcastEntryUpdate } from "../../sse";
 import { pool, storage as defaultStorage, DatabaseStorage } from "../../storage";
@@ -25,6 +27,7 @@ type KioskActionBody = {
   passcode?: string;
   notes?: string;
   offlineTimestamp?: string;
+  deviceZone?: string;
 };
 
 type KioskActionResult = {
@@ -71,10 +74,11 @@ export async function handleKioskAction(body: KioskActionBody, ownerAccountId: n
   if (actionId !== undefined && (typeof actionId !== "string" || !/^[a-zA-Z0-9_-]{12,96}$/.test(actionId))) {
     return result(400, { message: "Invalid action ID" });
   }
+  const deviceZone = typeof body.deviceZone === "string" ? body.deviceZone : undefined;
   await autoCloseStaleSession(employeeIdNum);
   // Even a legacy clock-in without a new note can move a previous clock-out note.
   if (!actionId && !notes?.trim() && type !== "clock-in") {
-    return recordAction(emp, type, notes, offlineTimestamp, actionTime, defaultStorage, broadcastEntryUpdate);
+    return recordAction(emp, type, notes, actionTime, deviceZone, defaultStorage, broadcastEntryUpdate);
   }
 
   const client = await pool.connect();
@@ -97,7 +101,7 @@ export async function handleKioskAction(body: KioskActionBody, ownerAccountId: n
         ? result(200, { alreadyRecorded: true })
         : result(409, { message: "Clock action ID conflict" });
     }
-    const outcome = await recordAction(emp, type, notes, offlineTimestamp, actionTime, new DatabaseStorage(client),
+    const outcome = await recordAction(emp, type, notes, actionTime, deviceZone, new DatabaseStorage(client),
       (...event) => { events.push(event); });
     await client.query(outcome.status === 201 ? "COMMIT" : "ROLLBACK");
     if (outcome.status === 201) for (const event of events) broadcastEntryUpdate(...event);
@@ -111,8 +115,8 @@ export async function handleKioskAction(body: KioskActionBody, ownerAccountId: n
 }
 
 async function recordAction(
-  emp: Employee, type: string, notes: string | undefined, offlineTimestamp: string | undefined,
-  actionTime: Date, storage: DatabaseStorage, publish: typeof broadcastEntryUpdate,
+  emp: Employee, type: string, notes: string | undefined,
+  actionTime: Date, deviceZone: string | undefined, storage: DatabaseStorage, publish: typeof broadcastEntryUpdate,
 ): Promise<KioskActionResult> {
   const employeeIdNum = emp.id;
   const connection = storage.connection;
@@ -138,7 +142,9 @@ async function recordAction(
       notificationsChanged = true;
     }
   };
-  let date = format(actionTime, "yyyy-MM-dd");
+  const account = emp.ownerAccountId ? await storage.getAccount(emp.ownerAccountId) : undefined;
+  const timezone = workZone(account?.timezone, deviceZone);
+  let date = localClock(actionTime, timezone).date;
   let previousTime: Date | undefined;
   if (type !== "clock-in") {
     const openDate = await storage.getOpenSessionDate(employeeIdNum);
@@ -182,7 +188,7 @@ async function recordAction(
   if (type === "clock-in") {
     const existingOpenDate = await storage.getOpenSessionDate(employeeIdNum);
     if (existingOpenDate) {
-      const todayStr = format(actionTime, "yyyy-MM-dd");
+      const todayStr = date;
       let shouldAutoClose = false;
       let autoCloseTime: Date;
       let autoCloseDate: string;
@@ -190,28 +196,20 @@ async function recordAction(
       if (existingOpenDate !== todayStr) {
         shouldAutoClose = true;
         autoCloseDate = existingOpenDate;
-        const prevDay = parseISO(existingOpenDate);
-        autoCloseTime = new Date(prevDay);
-        autoCloseTime.setHours(23, 59, 59, 0);
+        const lastMinute = possibleTimes(existingOpenDate, "23:59", timezone).at(-1);
+        if (!lastMinute) return result(409, { message: "Please review the previous open shift before clocking in." });
+        autoCloseTime = new Date(lastMinute.getTime() + 59000);
       } else {
         const shiftsToday = await storage.getShiftsByEmployeeAndDate(employeeIdNum, todayStr);
-        const nowMinutes = actionTime.getHours() * 60 + actionTime.getMinutes();
-        const immediateShift = shiftsToday.find((shift) => {
-          const diff = timeStringToMinutes(shift.startTime) - nowMinutes;
+        const windows = shiftsToday.map(shift => scheduleWindow(shift, timezone)).filter(w => w !== null);
+        const immediateShift = windows.find(window => {
+          const diff = -endpointDelta(actionTime, window.starts);
           return diff >= -5 && diff <= 15;
         });
         if (immediateShift) {
-          const iStart = timeStringToMinutes(immediateShift.startTime);
-          const iEnd = timeStringToMinutes(immediateShift.endTime);
-          const iEndAdj = iEnd <= iStart ? iEnd + 1440 : iEnd;
-          const isProximityPair = shiftsToday.some((other) => {
-            if (other.id === immediateShift.id) return false;
-            const oStart = timeStringToMinutes(other.startTime);
-            const oEnd = timeStringToMinutes(other.endTime);
-            const oEndAdj = oEnd <= oStart ? oEnd + 1440 : oEnd;
-            const gapAfter = iStart - oEndAdj;
-            const gapBefore = oStart - iEndAdj;
-            return (gapAfter >= 0 && gapAfter < 20) || (gapBefore >= 0 && gapBefore < 20);
+          const isProximityPair = windows.some(other => {
+            const gap = gapMinutes(immediateShift, other);
+            return gap >= 0 && gap < 20;
           });
           if (!isProximityPair) {
             shouldAutoClose = true;
@@ -312,13 +310,11 @@ async function recordAction(
     }
   }
 
-  const account = emp.ownerAccountId ? await storage.getAccount(emp.ownerAccountId) : undefined;
   const roundingEnabled = account?.roundClockTimesEnabled === true && canUsePaidPlanFeatures(account);
   let rounding: ReturnType<typeof roundClockAction> | undefined;
   let entryActionTime = actionTime;
   if (roundingEnabled) {
     if (type === "clock-in" || type === "clock-out") {
-      const timezone = account.timezone || "UTC";
       const { from, to } = getClockRoundingShiftRange(type, actionTime, timezone);
       const shifts = await storage.getShiftsByEmployeeAndDateRange(employeeIdNum, from, to);
       rounding = roundClockAction({ type, actionTime, timezone, shifts, previousTime });
@@ -328,30 +324,14 @@ async function recordAction(
       entryActionTime = preservePunchOrder(actionTime, actionTime, previousTime);
     }
   }
-  const entry = (offlineTimestamp || rounding || entryActionTime !== actionTime)
-    ? await storage.createTimeEntryManual(employeeIdNum, type, date, entryActionTime, null, null, false, "employee")
-    : await storage.createTimeEntry(employeeIdNum, type, date);
+  if (type === "clock-in") date = localClock(entryActionTime, timezone).date;
+  const entry = await storage.createTimeEntryManual(employeeIdNum, type, date, entryActionTime, null, null, false, "employee");
 
   if (emp.ownerAccountId) {
     const settings = await storage.getNotificationSettings(emp.ownerAccountId);
     await saveNote(entry.id, date, entry.id, settings.notifyNotes);
-    const tz = settings.timezone || "UTC";
-
-    const localMinutesInTz = (d: Date): { minutes: number; dateStr: string } => {
-      const parts = new Intl.DateTimeFormat("en-GB", {
-        timeZone: tz,
-        year: "numeric", month: "2-digit", day: "2-digit",
-        hour: "2-digit", minute: "2-digit", hour12: false,
-      }).formatToParts(d);
-      const map: Record<string, string> = {};
-      for (const part of parts) map[part.type] = part.value;
-      const hh = parseInt(map.hour || "0", 10);
-      const mm = parseInt(map.minute || "0", 10);
-      return {
-        minutes: hh * 60 + mm,
-        dateStr: `${map.year}-${map.month}-${map.day}`,
-      };
-    };
+    const today = localClock(entryActionTime, timezone).date;
+    const yesterday = calendarDay(today, -1);
 
     const recentEntriesInWindow = async (entryType: string): Promise<Date[]> => {
       const since = new Date(entryActionTime.getTime() - 36 * 60 * 60 * 1000);
@@ -363,99 +343,38 @@ async function recordAction(
       return rows.rows.map((row: any) => new Date(row.timestamp));
     };
 
-    const minutesFromShiftStart = (eventTime: Date, shift: { startTime: string; endTime: string }): number | null => {
-      const shiftStart = timeStringToMinutes(shift.startTime);
-      const shiftEnd = timeStringToMinutes(shift.endTime);
-      const shiftEndAdj = shiftEnd <= shiftStart ? shiftEnd + 1440 : shiftEnd;
-      const eventLocal = localMinutesInTz(eventTime).minutes;
-      const candidates = [eventLocal, eventLocal + 1440, eventLocal - 1440];
-      let best: number | null = null;
-      for (const candidate of candidates) {
-        if (candidate < shiftStart - 60 || candidate > shiftEndAdj + 120) continue;
-        const delta = candidate - shiftStart;
-        if (best === null || Math.abs(delta) < Math.abs(best - shiftStart)) {
-          best = candidate;
-        }
+    const checkIn = type === "clock-in" && settings.notifyLate;
+    const checkOut = type === "clock-out" && settings.notifyEarlyClockOut;
+    if (checkIn || checkOut) {
+      const shifts = [];
+      for (const day of new Set(checkIn ? [today, yesterday] : [date, today, yesterday])) {
+        const daily = await storage.getShiftsByEmployeeAndDate(employeeIdNum, day);
+        for (const shift of daily) shifts.push({ ...shift, date: day });
       }
-      return best === null ? null : best - shiftStart;
-    };
-
-    if (type === "clock-in" && settings.notifyLate) {
-      const localNow = localMinutesInTz(entryActionTime);
-      const yesterday = new Date(entryActionTime.getTime() - 24 * 60 * 60 * 1000);
-      const yLocal = localMinutesInTz(yesterday);
-      const shiftsTodayResult = await storage.getShiftsByEmployeeAndDate(employeeIdNum, localNow.dateStr);
-      const shiftsYesterdayResult = await storage.getShiftsByEmployeeAndDate(employeeIdNum, yLocal.dateStr);
-      const candidateShifts = [...shiftsTodayResult, ...shiftsYesterdayResult];
-      if (candidateShifts.length > 0) {
-        const priorClockInTimes = await recentEntriesInWindow("clock-in");
-
-        for (const shift of candidateShifts) {
-          const shiftStart = timeStringToMinutes(shift.startTime);
-          const shiftEnd = timeStringToMinutes(shift.endTime);
-          const shiftDurMinutes = (shiftEnd <= shiftStart ? shiftEnd + 1440 : shiftEnd) - shiftStart;
-
-          const offsetFromStart = minutesFromShiftStart(entryActionTime, shift);
-          if (offsetFromStart === null) continue;
-
-          const alreadyWorked = priorClockInTimes.some((clockInTime) => {
-            const off = minutesFromShiftStart(clockInTime, shift);
-            return off !== null && off >= -30 && off <= shiftDurMinutes;
+      const action = checkIn ? "clock-in" : "clock-out";
+      const match = matchScheduledPunch(entryActionTime, action, shifts, timezone);
+      if (match) {
+        const { shift, window, delta } = match;
+        const minutes = checkIn ? delta : -delta;
+        const threshold = checkIn ? settings.lateThresholdMinutes : settings.earlyClockOutThresholdMinutes;
+        if (minutes > threshold) {
+          const prior = await recentEntriesInWindow(action);
+          const alreadyRecorded = prior.some(time => {
+            const off = minutesFromStart(time, window);
+            if (off === null) return false;
+            return checkIn ? off >= -30 && off <= window.minutes : off >= 0 && off <= window.minutes + 60;
           });
-          if (alreadyWorked) continue;
-
-          if (offsetFromStart > settings.lateThresholdMinutes) {
+          if (!alreadyRecorded) {
             await storage.createNotification({
               accountId: emp.ownerAccountId,
-              type: "employee-late",
-              title: "Late Clock-In",
-              message: `${emp.name} clocked in ${offsetFromStart} minutes after their scheduled shift start (${shift.startTime.slice(0, 5)}).`,
+              type: checkIn ? "employee-late" : "early-clock-out",
+              title: checkIn ? "Late Clock-In" : "Early Clock-Out",
+              message: checkIn
+                ? `${emp.name} clocked in ${minutes} minutes after their scheduled shift start (${shift.startTime.slice(0, 5)}).`
+                : `${emp.name} clocked out ${minutes} minutes before their scheduled shift end (${shift.endTime.slice(0, 5)}).`,
               data: JSON.stringify({ employeeId: emp.id, shiftId: shift.id, entryId: entry.id, entryDate: date }),
             });
             notificationsChanged = true;
-            break;
-          }
-        }
-      }
-    }
-
-    if (type === "clock-out" && settings.notifyEarlyClockOut) {
-      const localNow = localMinutesInTz(entryActionTime);
-      const yesterday = new Date(entryActionTime.getTime() - 24 * 60 * 60 * 1000);
-      const yLocal = localMinutesInTz(yesterday);
-      const sessShifts = await storage.getShiftsByEmployeeAndDate(employeeIdNum, date);
-      const sessShiftsAlt = date !== localNow.dateStr ? await storage.getShiftsByEmployeeAndDate(employeeIdNum, localNow.dateStr) : [];
-      const sessShiftsYest = await storage.getShiftsByEmployeeAndDate(employeeIdNum, yLocal.dateStr);
-      const candidateShifts = [...sessShifts, ...sessShiftsAlt, ...sessShiftsYest];
-      if (candidateShifts.length > 0) {
-        const priorClockOutTimes = await recentEntriesInWindow("clock-out");
-
-        for (const shift of candidateShifts) {
-          const shiftStart = timeStringToMinutes(shift.startTime);
-          const shiftEnd = timeStringToMinutes(shift.endTime);
-          const shiftEndAdj = shiftEnd <= shiftStart ? shiftEnd + 1440 : shiftEnd;
-          const shiftDurMinutes = shiftEndAdj - shiftStart;
-
-          const offsetFromStart = minutesFromShiftStart(entryActionTime, shift);
-          if (offsetFromStart === null) continue;
-
-          const alreadyClosed = priorClockOutTimes.some((clockOutTime) => {
-            const off = minutesFromShiftStart(clockOutTime, shift);
-            return off !== null && off >= 0 && off <= shiftDurMinutes + 60;
-          });
-          if (alreadyClosed) continue;
-
-          const earlyByMinutes = shiftDurMinutes - offsetFromStart;
-          if (earlyByMinutes > settings.earlyClockOutThresholdMinutes) {
-            await storage.createNotification({
-              accountId: emp.ownerAccountId,
-              type: "early-clock-out",
-              title: "Early Clock-Out",
-              message: `${emp.name} clocked out ${earlyByMinutes} minutes before their scheduled shift end (${shift.endTime.slice(0, 5)}).`,
-              data: JSON.stringify({ employeeId: emp.id, shiftId: shift.id, entryId: entry.id, entryDate: date }),
-            });
-            notificationsChanged = true;
-            break;
           }
         }
       }

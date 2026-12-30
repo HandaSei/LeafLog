@@ -1,4 +1,4 @@
-import { differenceInMinutes, format } from "date-fns";
+import { differenceInMinutes } from "date-fns";
 import { getAutoCloseLimitHours } from "@shared/timekeeping";
 import { storage } from "../storage";
 import { broadcastEntryUpdate } from "../sse";
@@ -30,7 +30,7 @@ export async function autoCloseStaleSession(employeeId: number): Promise<void> {
 
   if (hoursOpen > limitHours) {
     const closeTime = new Date(lastClockInTime.getTime() + limitHours * 60 * 60 * 1000);
-    const closeDate = format(closeTime, "yyyy-MM-dd");
+    const closeDate = openDate;
     await storage.createTimeEntryManual(
       employeeId,
       "clock-out",

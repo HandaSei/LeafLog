@@ -14,14 +14,14 @@ function sortEntriesForCache(list: TimeEntry[]) {
   return [...list].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
 }
 
-export function createTimesheetEntryCache(entriesFrom: string, entriesTo: string) {
+export function createTimesheetEntryCache(entriesFrom: string, entriesTo: string, today: string) {
   const invalidateVisibleEntries = () => {
     queryClient.invalidateQueries({
       queryKey: ["/api/steepin/entries", "range", entriesFrom, entriesTo],
       exact: true,
     });
     queryClient.invalidateQueries({
-      queryKey: ["/api/steepin/entries", "date", toEntryDateString(new Date())],
+      queryKey: ["/api/steepin/entries", "date", today],
       exact: true,
     });
     queryClient.invalidateQueries({

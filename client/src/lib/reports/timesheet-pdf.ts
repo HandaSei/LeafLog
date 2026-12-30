@@ -1,4 +1,5 @@
 import { format, parseISO } from "date-fns";
+import { changeLabel, clockChange, endpointDelta, localClock, punchLabel, scheduleWindow, workZone, type ShiftWindow } from "@shared/shift-time";
 import type { jsPDF } from "jspdf";
 import type { UserOptions } from "jspdf-autotable";
 import type { Employee, EmployeeNote, TimeEntry, Shift } from "@shared/schema";
@@ -7,7 +8,6 @@ import {
   buildWorkdaysForRange,
   formatHoursDecimal,
   formatMinutes,
-  shiftMinutes,
   type EmployeeWorkday,
 } from "@/lib/timesheets/session-engine";
 
@@ -83,9 +83,11 @@ export async function exportTimesheetPDF(
   options?: {
     showScheduledComparison?: boolean;
     shifts?: Shift[];
+    zone?: string;
     employeeNotes?: EmployeeNote[];
   }
 ) {
+  const zone = options?.zone ?? workZone();
   const jspdf = await import("jspdf");
   const autoTable = (await import("jspdf-autotable")).default;
   const jsPDF = jspdf.jsPDF;
@@ -179,7 +181,10 @@ export async function exportTimesheetPDF(
 
     empWorkdaysByDate.forEach(({ date, sessions }) => {
       const dateStr = format(date, "yyyy-MM-dd");
-      const matchedShift = allShifts.find(s => s.employeeId === emp.id && s.date === dateStr);
+      const scheduled = showScheduled ? allShifts
+        .filter(s => s.employeeId === emp.id && s.date === dateStr && s.status !== "cancelled")
+        .map(s => scheduleWindow(s, zone)).filter((w): w is ShiftWindow => !!w)
+        .sort((a, b) => a.start.getTime() - b.start.getTime()) : [];
 
       const dayNet = sessions.reduce((s, w) => s + w.netWorkedMinutes, 0);
       const dayUnpaid = sessions.reduce((s, w) => s + w.unpaidBreakMinutes, 0);
@@ -191,19 +196,12 @@ export async function exportTimesheetPDF(
       let lateMins: number | null = null;
       let diffMins: number | null = null;
 
-      if (showScheduled && matchedShift) {
+      if (scheduled.length) {
         empScheduledDays++;
-        const schedStart = shiftMinutes(matchedShift.startTime);
-        const schedEnd = shiftMinutes(matchedShift.endTime);
-        const schedDuration = schedEnd > schedStart ? schedEnd - schedStart : (1440 - schedStart) + schedEnd;
-
+        const schedDuration = scheduled.reduce((total, window) => total + window.minutes, 0);
         const firstSession = sessions[0];
         if (firstSession.clockIn) {
-          const actualStart = firstSession.clockIn.getHours() * 60 + firstSession.clockIn.getMinutes();
-          let late = actualStart - schedStart;
-          if (late > 720) late -= 1440;
-          if (late < -720) late += 1440;
-          lateMins = Math.max(0, late);
+          lateMins = Math.max(0, endpointDelta(firstSession.clockIn, scheduled[0].starts));
           empLateMinutes += lateMins;
         }
 
@@ -224,7 +222,9 @@ export async function exportTimesheetPDF(
         }
 
         const borderStyle = { lineWidth: { top: isFirst ? 0.2 : 0.1, right: 0.1, bottom: 0.1, left: 0.1 }, lineColor: LINE };
-        const timeRange = `${wd.clockIn ? format(wd.clockIn, "HH:mm") : "-"} - ${wd.clockOut ? format(wd.clockOut, "HH:mm") : "-"}`;
+        const range = `${wd.clockIn ? localClock(wd.clockIn, zone).time : "-"} - ${wd.clockOut ? localClock(wd.clockOut, zone).time : "-"}`;
+        const change = wd.clockIn && wd.clockOut ? clockChange(wd.clockIn, wd.clockOut, zone) : 0;
+        const timeRange = change ? range + "\n" + changeLabel(change) : range;
         row.push({ content: timeRange, styles: { ...borderStyle, halign: "center" } });
         row.push({ content: wd.totalBreakMinutes > 0 ? formatMinutes(wd.totalBreakMinutes) : "-", styles: borderStyle });
 
@@ -332,7 +332,7 @@ export async function exportTimesheetPDF(
         head: [["Workday", "Action", "Employee notes", "Status"]],
         body: notes.map(note => [
           format(parseISO(note.entryDate), "EEE, MMM d"),
-          noteActionLabel(note.type) + " " + format(new Date(note.timestamp), "HH:mm"),
+          noteActionLabel(note.type) + " " + punchLabel(new Date(note.timestamp), zone),
           note.body,
           (note.resolved ? "Resolved" : "Open") + (note.hidden ? "\nHidden" : ""),
         ]),

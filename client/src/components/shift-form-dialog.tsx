@@ -6,7 +6,9 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { endOfWeek, format, parseISO, startOfWeek } from "date-fns";
 import { useLocation } from "wouter";
 import { apiRequest } from "@/lib/queryClient";
-import { formatScheduledHours, projectedWeekMinutes, shiftMinutes } from "@/lib/schedule-hours";
+import { useAuth } from "@/lib/auth";
+import { changeLabel, localClock, offsetLabel, scheduleWindow } from "@shared/shift-time";
+import { formatScheduledHours, projectedWeekMinutes } from "@/lib/schedule-hours";
 import { refreshSchedule, shiftRangeQuery, WEEK_OPTIONS } from "@/lib/schedule-queries";
 import { isActiveUnarchivedEmployee } from "@/lib/employees";
 import { inScheduleOrder } from "@shared/schedule-order";
@@ -61,11 +63,12 @@ const shiftFormSchema = z.object({
 type ShiftFormValues = z.infer<typeof shiftFormSchema>;
 
 function WeeklyProjection({ draft, editingId }: { draft: ShiftFormValues; editingId?: number }) {
+  const { zone } = useAuth();
   const date = parseISO(draft.date);
   const from = startOfWeek(date, WEEK_OPTIONS);
   const to = endOfWeek(date, WEEK_OPTIONS);
   const week = useQuery(shiftRangeQuery(format(from, "yyyy-MM-dd"), format(to, "yyyy-MM-dd")));
-  const total = week.data && !week.isError ? projectedWeekMinutes(week.data, draft, editingId) : null;
+  const total = week.data && !week.isError ? projectedWeekMinutes(week.data, draft, editingId, zone) : null;
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-1 border-y py-2 text-xs">
@@ -100,6 +103,7 @@ export function ShiftFormDialog({
 }: ShiftFormDialogProps) {
   const [, setLocation] = useLocation();
   const { toast } = useToast();
+  const { zone } = useAuth();
   const isEditing = !!shift;
   const [shiftWarning, setShiftWarning] = useState<ShiftWarning>(null);
   const pendingData = useRef<ShiftFormValues | null>(null);
@@ -127,7 +131,7 @@ export function ShiftFormDialog({
     resolver: zodResolver(shiftFormSchema),
     defaultValues: {
       employeeId: shift?.employeeId ?? defaultEmployeeId ?? 0,
-      date: shift?.date ?? defaultDate ?? new Date().toISOString().split("T")[0],
+      date: shift?.date ?? defaultDate ?? localClock(Date.now(), zone).date,
       startTime: shift?.startTime?.slice(0, 5) ?? "09:00",
       endTime: shift?.endTime?.slice(0, 5) ?? "17:00",
       status: shift?.status ?? "scheduled",
@@ -143,7 +147,7 @@ export function ShiftFormDialog({
       const roleColor = customRoles.find(r => r.name === defaultRole)?.color;
       form.reset({
         employeeId: shift?.employeeId ?? defaultEmployeeId ?? 0,
-        date: shift?.date ?? defaultDate ?? new Date().toISOString().split("T")[0],
+        date: shift?.date ?? defaultDate ?? localClock(Date.now(), zone).date,
         startTime: shift?.startTime?.slice(0, 5) ?? "09:00",
         endTime: shift?.endTime?.slice(0, 5) ?? "17:00",
         status: shift?.status ?? "scheduled",
@@ -160,10 +164,9 @@ export function ShiftFormDialog({
   const watchedDate = form.watch("date");
   const watchedStartTime = form.watch("startTime");
   const watchedEndTime = form.watch("endTime");
-  const isOvernightShift =
-    /^\d{2}:\d{2}$/.test(watchedStartTime) &&
-    /^\d{2}:\d{2}$/.test(watchedEndTime) &&
-    watchedEndTime <= watchedStartTime;
+  const preview = watchedDate && watchedStartTime && watchedEndTime
+    ? scheduleWindow({ date: watchedDate, startTime: watchedStartTime, endTime: watchedEndTime }, zone)
+    : null;
 
   const activeEmployees = inScheduleOrder(employees.filter(isActiveUnarchivedEmployee));
 
@@ -182,9 +185,10 @@ export function ShiftFormDialog({
 
   const mutation = useMutation({
     mutationFn: async (values: ShiftFormValues & { allowProximity?: boolean }): Promise<Shift> => {
+      const payload = { ...values, deviceZone: zone };
       const response = isEditing
-        ? await apiRequest("PATCH", `/api/shifts/${shift.id}`, values)
-        : await apiRequest("POST", "/api/shifts", values);
+        ? await apiRequest("PATCH", `/api/shifts/${shift.id}`, payload)
+        : await apiRequest("POST", "/api/shifts", payload);
       return response.json();
     },
     onSuccess: (saved) => {
@@ -273,7 +277,12 @@ export function ShiftFormDialog({
   };
 
   const onSubmit = (values: ShiftFormValues) => {
-    const durationMinutes = shiftMinutes(values.startTime, values.endTime);
+    const window = scheduleWindow(values, zone);
+    if (!window) {
+      toast({ title: "Invalid shift time", description: "Choose a time outside the skipped hour.", variant: "destructive" });
+      return;
+    }
+    const durationMinutes = window.minutes;
     const durationLabel = formatScheduledHours(durationMinutes);
 
     if (durationMinutes > 900 && !pendingData.current) {
@@ -432,7 +441,7 @@ export function ShiftFormDialog({
                     </FormItem>
                   )}
                 />
-                {isOvernightShift && (
+                {preview?.overnight && (
                   <p className="text-xs text-amber-600 dark:text-amber-400 flex items-center gap-1.5 -mt-1">
                     <AlertCircle className="w-3 h-3 shrink-0" />
                     Overnight shift — ends the next day.
@@ -479,7 +488,17 @@ export function ShiftFormDialog({
                     )}
                   />
                 </div>
-                {open && watchedEmployeeId > 0 && watchedDate && (
+                {watchedDate && watchedStartTime && watchedEndTime && !preview && (
+                  <p role="alert" className="text-xs text-destructive">This time does not exist on that date in {zone}. Choose another time.</p>
+                )}
+                {preview && (preview.change !== 0 || preview.starts.length > 1 || preview.ends.length > 1) && (
+                  <div className="space-y-1 text-xs text-muted-foreground" role="status">
+                    {preview.change !== 0 && <p>{changeLabel(preview.change)} included. Shift: {formatScheduledHours(preview.minutes)}.</p>}
+                    {preview.starts.length > 1 && <p>Starts at the first {watchedStartTime} ({offsetLabel(preview.start, zone)}).</p>}
+                    {preview.ends.length > 1 && <p>Ends at the second {watchedEndTime} ({offsetLabel(preview.end, zone)}).</p>}
+                  </div>
+                )}
+                {open && watchedEmployeeId > 0 && preview && (
                   <WeeklyProjection
                     draft={form.getValues()}
                     editingId={shift?.id}
@@ -506,7 +525,7 @@ export function ShiftFormDialog({
                 <div className="flex justify-end pt-2">
                   <Button
                     type="submit"
-                    disabled={mutation.isPending}
+                    disabled={mutation.isPending || !preview}
                     className="w-full sm:w-auto px-8"
                     data-testid="button-save-shift"
                   >

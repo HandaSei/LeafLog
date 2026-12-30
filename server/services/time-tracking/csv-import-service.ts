@@ -1,4 +1,5 @@
-import { addDays, format, parseISO } from "date-fns";
+import { importTimes } from "@shared/import-times";
+import { validZone, workZone } from "@shared/shift-time";
 import { storage } from "../../storage";
 import {
   assertCanAddCustomRoles,
@@ -12,6 +13,7 @@ import {
 type CsvImportBody = {
   rows?: unknown;
   timezoneOffset?: number;
+  deviceZone?: string;
   skipBackup?: boolean;
 };
 
@@ -50,7 +52,7 @@ function getIncomingRoleNames(rows: CsvImportRow[]) {
   ];
 }
 
-export async function importTimesheetCsv(ownerAccountId: number, body: CsvImportBody) {
+export async function importTimesheetCsv(ownerAccountId: number, body: CsvImportBody, accountZone?: string | null) {
   const { rows, timezoneOffset = 0, skipBackup = false } = body;
   if (!Array.isArray(rows) || rows.length === 0) {
     return { status: 400, body: { message: "No rows provided" } };
@@ -79,18 +81,13 @@ export async function importTimesheetCsv(ownerAccountId: number, body: CsvImport
     throw err;
   }
 
-  const tzOffsetMs = timezoneOffset * 60000;
-
-  const makeTimestamp = (dateStr: string, timeStr: string): Date => {
-    const ts = new Date(`${dateStr}T${timeStr}:00Z`);
-    ts.setTime(ts.getTime() + tzOffsetMs);
-    return ts;
-  };
-
-  const resolveCalendarDate = (time: string, clockIn: string, shiftDate: string, isCrossMidnight: boolean): string => {
-    if (!isCrossMidnight) return shiftDate;
-    return time < clockIn ? format(addDays(parseISO(shiftDate), 1), "yyyy-MM-dd") : shiftDate;
-  };
+  const zone = validZone(body.deviceZone) ? workZone(accountZone, body.deviceZone) : timezoneOffset;
+  let prepared;
+  try {
+    prepared = importableRows.map(row => ({ row, times: importTimes(row, zone) }));
+  } catch (error) {
+    return { status: 400, body: { message: (error as Error).message } };
+  }
 
   if (!skipBackup) {
     try {
@@ -159,13 +156,9 @@ export async function importTimesheetCsv(ownerAccountId: number, body: CsvImport
     isUnpaid?: boolean;
   }> = [];
 
-  for (const rawRow of rows as CsvImportRow[]) {
-    const { employeeName, date, clockIn, clockOut, breaks, role, notes } = rawRow;
-    if (!employeeName || !date || !clockIn) continue;
-
+  for (const { row, times } of prepared) {
+    const { employeeName, date, role, notes } = row;
     const employeeId = await getOrCreateEmployee(String(employeeName).trim());
-    const isCrossMidnight = clockOut ? clockOut < clockIn : false;
-    const clockInTs = makeTimestamp(date, clockIn);
 
     if (role) await ensureRole(role);
 
@@ -179,23 +172,13 @@ export async function importTimesheetCsv(ownerAccountId: number, body: CsvImport
       deletedDates.add(dateKey);
     }
 
-    toInsert.push({ employeeId, type: "clock-in", date, timestamp: clockInTs, role: role || null, notes: notes || null });
-
-    if (Array.isArray(breaks)) {
-      for (const brk of breaks) {
-        if (!brk.start || !brk.end) continue;
-        const bStartCalendar = resolveCalendarDate(brk.start, clockIn, date, isCrossMidnight);
-        const bEndCalendar = brk.end < brk.start
-          ? format(addDays(parseISO(bStartCalendar), 1), "yyyy-MM-dd")
-          : bStartCalendar;
-        toInsert.push({ employeeId, type: "break-start", date, timestamp: makeTimestamp(bStartCalendar, brk.start), isUnpaid: brk.isUnpaid === true });
-        toInsert.push({ employeeId, type: "break-end", date, timestamp: makeTimestamp(bEndCalendar, brk.end) });
-      }
+    toInsert.push({ employeeId, type: "clock-in", date, timestamp: times.start, role: role || null, notes: notes || null });
+    for (const brk of times.breaks) {
+      toInsert.push({ employeeId, type: "break-start", date, timestamp: brk.from, isUnpaid: brk.isUnpaid });
+      toInsert.push({ employeeId, type: "break-end", date, timestamp: brk.to });
     }
-
-    if (clockOut) {
-      const clockOutCalendar = resolveCalendarDate(clockOut, clockIn, date, isCrossMidnight);
-      toInsert.push({ employeeId, type: "clock-out", date, timestamp: makeTimestamp(clockOutCalendar, clockOut), role: role || null });
+    if (times.end) {
+      toInsert.push({ employeeId, type: "clock-out", date, timestamp: times.end, role: role || null });
     }
 
     created++;

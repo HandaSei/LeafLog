@@ -1,3 +1,4 @@
+import { localClock, workZone } from "@shared/shift-time";
 import type { RequestHandler, Router } from "express";
 import { format } from "date-fns";
 import { isOpenSessionEntryType } from "@shared/timekeeping";
@@ -79,14 +80,18 @@ export function registerTimeTrackingRoutes(router: Router) {
   // taken before the user entered SteepIn mode.
   router.get("/api/steepin/entries/batch", requireSession, async (req, res) => {
     const ownerAccountId = req.session.userId!;
-    const emps = await storage.getEmployees(ownerAccountId);
+    const [emps, settings] = await Promise.all([
+      storage.getEmployees(ownerAccountId),
+      storage.getNotificationSettings(ownerAccountId),
+    ]);
     const activeEmps = emps.filter(e => e.status === "active" && !e.hiddenFromSteepin);
     const empIds = activeEmps.map(e => e.id);
     const result: Record<string, TimeEntry[]> = {};
     if (empIds.length === 0) {
       return res.json(result);
     }
-    const todayStr = format(new Date(), "yyyy-MM-dd");
+    const zone = typeof req.query.zone === "string" ? req.query.zone : undefined;
+    const todayStr = localClock(Date.now(), workZone(settings.timezone, zone)).date;
     const rows = await pool.query<{
       id: number; employee_id: number; type: string; timestamp: Date;
       date: string; role: string | null; notes: string | null;
@@ -137,8 +142,12 @@ export function registerTimeTrackingRoutes(router: Router) {
   });
 
   router.get("/api/steepin/entries/:employeeId", requireSession, requireCurrentEmployee, async (req, res) => {
-    await autoCloseStaleSession(Number(req.params.employeeId));
-    const todayStr = format(new Date(), "yyyy-MM-dd");
+    const [settings] = await Promise.all([
+      storage.getNotificationSettings(req.session.userId!),
+      autoCloseStaleSession(Number(req.params.employeeId)),
+    ]);
+    const zone = typeof req.query.zone === "string" ? req.query.zone : undefined;
+    const todayStr = localClock(Date.now(), workZone(settings.timezone, zone)).date;
     let entries = await storage.getTimeEntriesByEmployeeAndDate(Number(req.params.employeeId), todayStr);
     const lastType = entries.length > 0 ? entries[entries.length - 1].type : null;
     if (!isOpenSessionEntryType(lastType)) {
@@ -384,7 +393,7 @@ export function registerTimeTrackingRoutes(router: Router) {
 
   // === CSV IMPORT ===
   router.post("/api/timesheets/import-csv", requireRole("admin", "manager"), async (req, res) => {
-    const importResult = await importTimesheetCsv(req.session.userId!, req.body);
+    const importResult = await importTimesheetCsv(req.session.userId!, req.body, res.locals.accountZone);
     res.status(importResult.status).json(importResult.body);
   });
 }

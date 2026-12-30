@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { format } from "date-fns";
+import { punchLabel } from "@shared/shift-time";
+import { useAuth } from "@/lib/auth";
 import { CheckCheck, Eye, EyeOff, RotateCcw } from "lucide-react";
 import type { EmployeeNote } from "@shared/schema";
 import { noteActionLabel, type NoteChange } from "@shared/employee-notes";
@@ -15,6 +16,7 @@ export async function fetchEmployeeNotes(from: string, to: string): Promise<Empl
 
 export function EmployeeNotes({ notes, focusId }: { notes: EmployeeNote[]; focusId?: number }) {
   const { toast } = useToast();
+  const { zone } = useAuth();
   const focus = useRef<HTMLDivElement>(null);
   const hasTarget = notes.some(note => note.id === focusId);
   useEffect(() => {
@@ -44,7 +46,7 @@ export function EmployeeNotes({ notes, focusId }: { notes: EmployeeNote[]; focus
       className={`mb-2 rounded-md border bg-background/70 p-2.5 text-sm ${note.id === focusId ? "border-primary ring-1 ring-primary" : "border-border"}`}>
       <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
         <span className="font-semibold">Employee {note.hidden ? "note hidden" : "note"}</span>
-        <span className="text-muted-foreground">{noteActionLabel(note.type)} · {format(new Date(note.timestamp), "HH:mm")}</span>
+        <span className="text-muted-foreground">{noteActionLabel(note.type)} · {punchLabel(new Date(note.timestamp), zone)}</span>
       </div>
       {!note.hidden && <p className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{note.body}</p>}
       <div className="mt-1.5 flex flex-wrap items-center justify-end gap-1">

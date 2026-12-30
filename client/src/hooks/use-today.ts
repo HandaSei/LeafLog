@@ -1,21 +1,16 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
-function msUntilNextLocalDay() {
-  const now = new Date();
-  const nextDay = new Date(now);
-  nextDay.setHours(24, 0, 2, 0);
-  return Math.max(1000, nextDay.getTime() - now.getTime());
+import { calendarDay, localClock, possibleTimes, workZone } from "@shared/shift-time";
+
+function msUntilNextDay(zone: string) {
+  const now = Date.now();
+  const tomorrow = calendarDay(localClock(now, zone).date, 1);
+  const midnight = possibleTimes(tomorrow, "00:00", zone)[0];
+  return midnight ? Math.max(1000, midnight.getTime() - now + 2000) : 60000;
 }
 
-function localDateKey(date: Date) {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
-
-export function useToday() {
-  const [today, setToday] = useState(() => new Date());
+export function useToday(zone = workZone()) {
+  const [day, setDay] = useState(() => localClock(Date.now(), zone).date);
 
   useEffect(() => {
     let timeoutId: number | undefined;
@@ -23,22 +18,24 @@ export function useToday() {
     // Only emit a new Date when the local YYYY-MM-DD has actually changed,
     // so consumers' useMemo([today]) deps don't invalidate on every focus.
     const maybeUpdate = () => {
-      setToday((prev) => {
-        const next = new Date();
-        return localDateKey(prev) === localDateKey(next) ? prev : next;
-      });
+      setDay(localClock(Date.now(), zone).date);
     };
 
     const scheduleNext = () => {
       timeoutId = window.setTimeout(() => {
         maybeUpdate();
         scheduleNext();
-      }, msUntilNextLocalDay());
+      }, msUntilNextDay(zone));
     };
 
+    maybeUpdate();
     scheduleNext();
 
-    const handleResume = () => maybeUpdate();
+    const handleResume = () => {
+      maybeUpdate();
+      window.clearTimeout(timeoutId);
+      scheduleNext();
+    };
     window.addEventListener("focus", handleResume);
     document.addEventListener("visibilitychange", handleResume);
 
@@ -47,7 +44,8 @@ export function useToday() {
       window.removeEventListener("focus", handleResume);
       document.removeEventListener("visibilitychange", handleResume);
     };
-  }, []);
+  }, [zone]);
 
-  return today;
+  // A date-only calendar value for date-fns, not a punch timestamp.
+  return useMemo(() => new Date(day + "T00:00:00"), [day]);
 }

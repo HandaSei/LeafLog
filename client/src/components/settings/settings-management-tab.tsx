@@ -389,7 +389,7 @@ export function SettingsManagementTab({
                 <div className="pt-3 border-t">
                   <Label className="text-sm">Timezone</Label>
                   <p className="text-[11px] text-muted-foreground mb-2">
-                    Used to compute "late" and "early" clock alerts in your local time
+                    Schedules, punches and alerts use this time zone.
                   </p>
                   <Select
                     value={notifSettings.timezone || "UTC"}
@@ -402,7 +402,8 @@ export function SettingsManagementTab({
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="UTC">UTC</SelectItem>
+                      <SelectItem value="UTC">Device local (default)</SelectItem>
+                      <SelectItem value="Etc/UTC">UTC</SelectItem>
                       <SelectItem value="Europe/Rome">Europe/Rome (Italy)</SelectItem>
                       <SelectItem value="Europe/London">Europe/London (UK)</SelectItem>
                       <SelectItem value="Europe/Paris">Europe/Paris (France)</SelectItem>

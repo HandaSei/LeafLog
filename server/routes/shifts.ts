@@ -1,5 +1,6 @@
 import type { Router } from "express";
-import { addDays, differenceInCalendarDays, format, parseISO, subDays } from "date-fns";
+import { addDays, differenceInCalendarDays, format, parseISO } from "date-fns";
+import { calendarDay, copiedScheduleWindow, gapMinutes, overlaps, scheduleWindow, workZone, type ShiftWindow } from "@shared/shift-time";
 import { insertShiftSchema } from "@shared/schema";
 import { scheduleOrderSchema } from "@shared/schedule-order";
 import { requireAuth, requireRole } from "../auth";
@@ -11,6 +12,50 @@ import {
   PaidFeatureLimitError,
   sendPaidFeatureLimitError,
 } from "../services/subscription-limits";
+
+function scheduleZone(accountZone: string | null, deviceZone: unknown) {
+  return workZone(accountZone, typeof deviceZone === "string" ? deviceZone : undefined);
+}
+
+async function checkTimes(
+  employeeId: number, draft: { date: string; startTime: string; endTime: string },
+  zone: string, excludeId?: number, warnProximity = false,
+) {
+  const proposed = scheduleWindow(draft, zone);
+  if (!proposed) {
+    return { status: 400, body: { message: "Invalid shift time. Check the date and any skipped hour when clocks move forward." } };
+  }
+  const shifts = await storage.getShiftsByEmployeeAndDateRange(
+    employeeId, calendarDay(draft.date, -1), calendarDay(draft.date, 1),
+  );
+  let nearbyShift;
+  for (const shift of shifts) {
+    if (shift.id === excludeId) continue;
+    const date = toDateOnly(shift.date);
+    const existing = scheduleWindow({ ...shift, date }, zone);
+    if (!existing) {
+      // Do not assume a previously skipped local time is an empty slot.
+      const wall = scheduleWindow({ ...shift, date }, "UTC");
+      const draftWall = scheduleWindow(draft, "UTC");
+      if (!wall || !draftWall || !overlaps(draftWall, wall)) continue;
+      return { status: 409, body: { message: `Review the existing shift on ${date}: it includes a skipped clock time.` } };
+    }
+    if (overlaps(proposed, existing)) {
+      return { status: 409, body: {
+        message: `This shift overlaps with an existing shift on ${date} (${shift.startTime.slice(0, 5)} - ${shift.endTime.slice(0, 5)}) for this employee.`,
+      } };
+    }
+    if (warnProximity && date === draft.date && !nearbyShift && gapMinutes(proposed, existing) < 20) {
+      nearbyShift = { id: shift.id, startTime: shift.startTime.slice(0, 5), endTime: shift.endTime.slice(0, 5) };
+    }
+  }
+  if (nearbyShift) {
+    return { status: 409, body: {
+      type: "proximity-warning", nearbyShift,
+      message: `This shift is less than 20 minutes away from an existing shift (${nearbyShift.startTime} - ${nearbyShift.endTime}). Consider merging them into one shift instead.`,
+    } };
+  }
+}
 
 export function registerShiftRoutes(router: Router) {
   router.patch("/api/schedule/employee-order", requireRole("admin", "manager"), async (req, res) => {
@@ -92,7 +137,7 @@ export function registerShiftRoutes(router: Router) {
         return res.status(409).json({ message: "The target week already has shifts. Clear those shifts before copying into it." });
       }
 
-      const inserted = await client.query<{ id: number }>(
+      const inserted = await client.query<{ employeeId: number; date: string; startTime: string; endTime: string }>(
         `INSERT INTO shifts (employee_id, date, start_time, end_time, status, notes, color, role)
          SELECT s.employee_id,
                 (s.date + $4::int)::date,
@@ -110,13 +155,28 @@ export function registerShiftRoutes(router: Router) {
            AND s.date >= $2
            AND s.date <= $3
          ORDER BY s.date ASC, s.start_time ASC
-         RETURNING id`,
+         RETURNING employee_id AS "employeeId", date::text, start_time AS "startTime", end_time AS "endTime"`,
         [req.session.userId!, sourceWeekStart, sourceEnd, offsetDays],
       );
 
       if (inserted.rowCount === 0) {
         await client.query("ROLLBACK");
         return res.status(404).json({ message: "No active employee shifts found in the source week." });
+      }
+      // Check the actual target dates inside the copy transaction, never leave a partial week.
+      const zone = scheduleZone(res.locals.accountZone, req.body.deviceZone);
+      const windows = new Map<number, ShiftWindow[]>();
+      for (const row of inserted.rows) {
+        const window = copiedScheduleWindow(row, offsetDays, zone);
+        const prior = windows.get(row.employeeId) ?? [];
+        if (!window || prior.some(other => overlaps(window, other))) {
+          await client.query("ROLLBACK");
+          return res.status(409).json({
+            message: `Clock change on or after ${row.date}: ${row.startTime.slice(0, 5)} - ${row.endTime.slice(0, 5)} would be invalid, change end day or overlap. No shifts were copied.`,
+          });
+        }
+        prior.push(window);
+        windows.set(row.employeeId, prior);
       }
       copiedCount = inserted.rowCount ?? 0;
 
@@ -164,75 +224,9 @@ export function registerShiftRoutes(router: Router) {
     if (!emp || emp.ownerAccountId !== req.session.userId) {
       return res.status(403).json({ message: "Access denied" });
     }
-    const toMinutes = (t: string) => {
-      const [h, m] = t.split(":").map(Number);
-      return h * 60 + m;
-    };
-    const currentDate = shiftData.date;
-    const prevDateStr = format(subDays(parseISO(currentDate), 1), "yyyy-MM-dd");
-    const nextDateStr = format(addDays(parseISO(currentDate), 1), "yyyy-MM-dd");
-    const nearbyShifts = await storage.getShiftsByEmployeeAndDateRange(shiftData.employeeId, prevDateStr, nextDateStr);
-    const shiftsOnDate = (date: string) => nearbyShifts.filter((s) => toDateOnly(s.date) === date);
-    const existingShifts = shiftsOnDate(currentDate);
-    const newStart = toMinutes(shiftData.startTime);
-    const newEnd = toMinutes(shiftData.endTime);
-    const newEndAdj = newEnd <= newStart ? newEnd + 1440 : newEnd;
-    const excludeId = req.body.excludeId ? Number(req.body.excludeId) : undefined;
-    const conflict = existingShifts.find((s) => {
-      if (excludeId && s.id === excludeId) return false;
-      const sStart = toMinutes(s.startTime);
-      const sEnd = toMinutes(s.endTime);
-      const sEndAdj = sEnd <= sStart ? sEnd + 1440 : sEnd;
-      return newStart < sEndAdj && newEndAdj > sStart;
-    });
-    if (conflict) {
-      return res.status(409).json({ message: `This shift overlaps with an existing shift (${conflict.startTime.slice(0,5)}–${conflict.endTime.slice(0,5)}) for this employee.` });
-    }
-    // Previous-day check: does an overnight shift from D-1 extend into D and overlap with this shift?
-    const prevShifts = shiftsOnDate(prevDateStr);
-    const prevConflict = prevShifts.find((s) => {
-      const sStart = toMinutes(s.startTime);
-      const sEnd = toMinutes(s.endTime);
-      if (sEnd > sStart) return false; // not overnight
-      // overnight portion on date D covers [0, sEnd]
-      return newStart < sEnd;
-    });
-    if (prevConflict) {
-      return res.status(409).json({ message: `This shift overlaps with an overnight shift from the previous day (${prevConflict.startTime.slice(0,5)}–${prevConflict.endTime.slice(0,5)}) for this employee.` });
-    }
-    // Next-day check: only needed when new shift is itself overnight
-    if (newEnd <= newStart) {
-      const nextShifts = shiftsOnDate(nextDateStr);
-      const nextConflict = nextShifts.find((s) => {
-        if (excludeId && s.id === excludeId) return false;
-        const sStart = toMinutes(s.startTime);
-        // our overnight tail on D+1 covers [0, newEnd]
-        return newEnd > sStart;
-      });
-      if (nextConflict) {
-        return res.status(409).json({ message: `This overnight shift overlaps with an existing shift on the next day (${nextConflict.startTime.slice(0,5)}–${nextConflict.endTime.slice(0,5)}) for this employee.` });
-      }
-    }
-    // Proximity warning: new shift is within 20 minutes of an existing shift (non-overlapping)
-    if (!req.body.allowProximity) {
-      const nearbyShift = existingShifts.find((s) => {
-        if (excludeId && s.id === excludeId) return false;
-        const sStart = toMinutes(s.startTime);
-        const sEnd = toMinutes(s.endTime);
-        const sEndAdj = sEnd <= sStart ? sEnd + 1440 : sEnd;
-        const gapAfterExisting = newStart - sEndAdj;   // gap: existing ends, new starts
-        const gapBeforeExisting = sStart - newEndAdj;  // gap: new ends, existing starts
-        return (gapAfterExisting >= 0 && gapAfterExisting < 20) ||
-               (gapBeforeExisting >= 0 && gapBeforeExisting < 20);
-      });
-      if (nearbyShift) {
-        return res.status(409).json({
-          type: "proximity-warning",
-          nearbyShift: { id: nearbyShift.id, startTime: nearbyShift.startTime.slice(0, 5), endTime: nearbyShift.endTime.slice(0, 5) },
-          message: `This shift is less than 20 minutes away from an existing shift (${nearbyShift.startTime.slice(0,5)}–${nearbyShift.endTime.slice(0,5)}). Consider merging them into one shift instead.`,
-        });
-      }
-    }
+    const issue = await checkTimes(shiftData.employeeId, shiftData, scheduleZone(res.locals.accountZone, req.body.deviceZone),
+      req.body.excludeId ? Number(req.body.excludeId) : undefined, !req.body.allowProximity);
+    if (issue) return res.status(issue.status).json(issue.body);
     const shift = await storage.createShift(shiftData);
     broadcastManagerUpdate(req.session.userId!, {
       type: "shifts-changed",
@@ -268,50 +262,9 @@ export function registerShiftRoutes(router: Router) {
     const date = shiftPatch.date ?? existing.date;
     const startTime = shiftPatch.startTime ?? existing.startTime;
     const endTime = shiftPatch.endTime ?? existing.endTime;
-    const toMinutes = (t: string) => { const [h, m] = t.split(":").map(Number); return h * 60 + m; };
-    const currentDate = toDateOnly(date);
-    const prevDateStr2 = format(subDays(parseISO(currentDate), 1), "yyyy-MM-dd");
-    const nextDateStr2 = format(addDays(parseISO(currentDate), 1), "yyyy-MM-dd");
-    const nearbyShifts = await storage.getShiftsByEmployeeAndDateRange(employeeId, prevDateStr2, nextDateStr2);
-    const shiftsOnDate = (date: string) => nearbyShifts.filter((s) => toDateOnly(s.date) === date);
-    const existingShifts = shiftsOnDate(currentDate);
-    const newStart = toMinutes(startTime);
-    const newEnd = toMinutes(endTime);
-    const newEndAdj = newEnd <= newStart ? newEnd + 1440 : newEnd;
-    const conflict = existingShifts.find((s) => {
-      if (s.id === Number(req.params.id)) return false;
-      const sStart = toMinutes(s.startTime);
-      const sEnd = toMinutes(s.endTime);
-      const sEndAdj = sEnd <= sStart ? sEnd + 1440 : sEnd;
-      return newStart < sEndAdj && newEndAdj > sStart;
-    });
-    if (conflict) {
-      return res.status(409).json({ message: `This shift overlaps with an existing shift (${conflict.startTime.slice(0,5)}–${conflict.endTime.slice(0,5)}) for this employee.` });
-    }
-    // Previous-day check: does an overnight shift from D-1 extend into D and overlap?
-    const prevShifts2 = shiftsOnDate(prevDateStr2);
-    const prevConflict2 = prevShifts2.find((s) => {
-      if (s.id === Number(req.params.id)) return false;
-      const sStart = toMinutes(s.startTime);
-      const sEnd = toMinutes(s.endTime);
-      if (sEnd > sStart) return false;
-      return newStart < sEnd;
-    });
-    if (prevConflict2) {
-      return res.status(409).json({ message: `This shift overlaps with an overnight shift from the previous day (${prevConflict2.startTime.slice(0,5)}–${prevConflict2.endTime.slice(0,5)}) for this employee.` });
-    }
-    // Next-day check: only when this shift is itself overnight
-    if (newEnd <= newStart) {
-      const nextShifts2 = shiftsOnDate(nextDateStr2);
-      const nextConflict2 = nextShifts2.find((s) => {
-        if (s.id === Number(req.params.id)) return false;
-        const sStart = toMinutes(s.startTime);
-        return newEnd > sStart;
-      });
-      if (nextConflict2) {
-        return res.status(409).json({ message: `This overnight shift overlaps with an existing shift on the next day (${nextConflict2.startTime.slice(0,5)}–${nextConflict2.endTime.slice(0,5)}) for this employee.` });
-      }
-    }
+    const issue = await checkTimes(employeeId, { date: toDateOnly(date), startTime, endTime },
+      scheduleZone(res.locals.accountZone, req.body.deviceZone), existing.id);
+    if (issue) return res.status(issue.status).json(issue.body);
     const shift = await storage.updateShift(Number(req.params.id), shiftPatch, req.session.userId!);
     if (shift) {
       broadcastManagerUpdate(req.session.userId!, {

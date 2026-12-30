@@ -1,4 +1,6 @@
-import { format } from "date-fns";
+import { localClock, clockChange } from "@shared/shift-time";
+import { useAuth } from "@/lib/auth";
+import { ClockChange } from "@/components/clock-change";
 import { StickyNote } from "lucide-react";
 import type { ApprovalRequest } from "@shared/schema";
 import { EmployeeAvatar } from "@/components/employee-avatar";
@@ -27,6 +29,7 @@ export function WorkdayCard({
   approvalRequests,
   onViewWorkday,
 }: WorkdayCardProps) {
+  const { zone } = useAuth();
   const employee = sessions[0].employee;
   const totalNet = sessions.reduce((sum, workday) => sum + workday.netWorkedMinutes, 0);
   const isSingle = sessions.length === 1;
@@ -67,8 +70,9 @@ export function WorkdayCard({
                     <div className="w-1.5 h-1.5 rounded-full mb-1" style={{ backgroundColor: status.color }} />
                     <div className="flex flex-col items-center">
                       <span className="text-xs font-bold whitespace-nowrap">
-                        {workday.clockIn ? format(workday.clockIn, "HH:mm") : "--:--"} - {workday.clockOut ? format(workday.clockOut, "HH:mm") : "-"}
+                        {workday.clockIn ? localClock(workday.clockIn, zone).time : "--:--"} - {workday.clockOut ? localClock(workday.clockOut, zone).time : "-"}
                       </span>
+                      {workday.clockIn && workday.clockOut && <ClockChange minutes={clockChange(workday.clockIn, workday.clockOut, zone)} />}
                       <div className="flex items-center gap-1.5">
                         <span className="text-[10px] font-medium text-muted-foreground">
                           {workday.status === "incomplete" ? "-" : `${formatHoursDecimal(workday.netWorkedMinutes)}h`}

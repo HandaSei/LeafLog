@@ -1,4 +1,5 @@
 import { addDays, differenceInMinutes, eachDayOfInterval, format, parseISO } from "date-fns";
+import { localClock, minuteStart, workZone } from "@shared/shift-time";
 import type { Employee, TimeEntry } from "@shared/schema";
 export { STALE_OPEN_SESSION_MINUTES } from "@shared/timekeeping";
 import { STALE_OPEN_SESSION_MINUTES } from "@shared/timekeeping";
@@ -74,8 +75,7 @@ export function processEntriesForEmployee(
 
   for (let i = 0; i < sorted.length; i++) {
     const entry = sorted[i];
-    const ts = new Date(entry.timestamp);
-    ts.setSeconds(0, 0);
+    const ts = minuteStart(entry.timestamp);
 
     if (entry.type === "clock-in") {
       if (currentWorkday && !currentWorkday.clockOut) {
@@ -372,12 +372,12 @@ function buildWorkdaysFromGroups(
   return workdays;
 }
 
-export function getRelevantSessions(sessions: EmployeeWorkday[], dateStr: string) {
+export function getRelevantSessions(sessions: EmployeeWorkday[], dateStr: string, zone = workZone()) {
   const prevDay = format(addDays(parseISO(dateStr), -1), "yyyy-MM-dd");
   const nextDay = format(addDays(parseISO(dateStr), 1), "yyyy-MM-dd");
   return sessions.filter(session => {
     if (!session.clockIn) return false;
-    const sessionDate = format(session.clockIn, "yyyy-MM-dd");
+    const sessionDate = localClock(session.clockIn, zone).date;
     return sessionDate === dateStr || sessionDate === prevDay || sessionDate === nextDay;
   });
 }
@@ -490,9 +490,4 @@ export function toEntryDateString(value: string | Date): string {
 
 export function toEntryTimestampIso(value: string | Date): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
-}
-
-export function shiftMinutes(timeStr: string): number {
-  const [h, m] = timeStr.split(":").map(Number);
-  return h * 60 + m;
 }

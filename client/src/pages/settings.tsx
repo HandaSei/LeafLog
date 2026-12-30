@@ -75,7 +75,7 @@ function useDeferredSettingsQueries() {
 export default function SettingsPage() {
   const [, setLocation] = useLocation();
   const { toast } = useToast();
-  const { user } = useAuth();
+  const { user, updateTimezone } = useAuth();
   const deferredSettingsQueriesEnabled = useDeferredSettingsQueries();
   const navigation = useHistoryState<{ subscription?: boolean } | null>();
   const [activeTab, setActiveTab] = useState<SettingsTab>(navigation?.subscription ? "subscription" : "management");
@@ -273,6 +273,7 @@ export default function SettingsPage() {
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["/api/settings/notifications"] });
       setNotifSettings(data);
+      if (data.timezone) updateTimezone(data.timezone);
       toast({ title: "Notification settings saved" });
     },
     onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),

@@ -1,10 +1,10 @@
 import { lazy, Suspense, useState, useMemo, useEffect, useRef } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
-import { formatScheduledHours, minutesByEmployee, scheduledMinutes } from "@/lib/schedule-hours";
+import { formatScheduledHours, minutesByEmployee } from "@/lib/schedule-hours";
 import { refreshSchedule, shiftRangeQuery, WEEK_OPTIONS } from "@/lib/schedule-queries";
 import { useToast } from "@/hooks/use-toast";
-import { format, startOfWeek, endOfWeek, addWeeks, subWeeks, parseISO, isToday, isSameWeek, differenceInCalendarWeeks } from "date-fns";
+import { format, startOfWeek, endOfWeek, addWeeks, subWeeks, parseISO, isSameWeek, differenceInCalendarWeeks } from "date-fns";
 import type { Shift, Employee, CustomRole } from "@shared/schema";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -38,6 +38,8 @@ import {
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
+import { ClockChange } from "@/components/clock-change";
+import { localClock, scheduleWindow } from "@shared/shift-time";
 import { useAuth } from "@/lib/auth";
 import { ChevronLeft, ChevronRight, Plus, CalendarDays, MoreHorizontal, Pencil, Trash2, StickyNote, FileDown, Copy, Grid2X2, List, Maximize, Minimize, ListOrdered } from "lucide-react";
 import { inScheduleOrder } from "@shared/schedule-order";
@@ -73,10 +75,10 @@ function getDefaultDateKeyForWeek(dateInWeek: Date, today: Date) {
 }
 
 export default function Schedule() {
-  const { isAdmin, isManager } = useAuth();
+  const { isAdmin, isManager, zone } = useAuth();
   const { fullscreen, toggleFullscreen } = useScheduleFullscreen();
   const [ordering, setOrdering] = useState(false);
-  const today = useToday();
+  const today = useToday(zone);
   const todayKey = toDateKey(today);
   const previousTodayKeyRef = useRef(todayKey);
   const [currentDate, setCurrentDate] = usePersistedState<Date>(
@@ -160,6 +162,7 @@ export default function Schedule() {
       const res = await apiRequest("POST", "/api/shifts/copy-week", {
         sourceWeekStart: format(subWeeks(dateRange.start, 1), "yyyy-MM-dd"),
         targetWeekStart: shiftsFrom,
+        deviceZone: zone,
       });
       return res.json();
     },
@@ -222,7 +225,7 @@ export default function Schedule() {
     });
     return map;
   }, [visibleShifts]);
-  const weekMinutes = useMemo(() => minutesByEmployee(visibleShifts), [visibleShifts]);
+  const weekMinutes = useMemo(() => minutesByEmployee(visibleShifts, zone), [visibleShifts, zone]);
 
   const navigate = (direction: number) => {
     const nextDate = direction > 0 ? addWeeks(currentDate, 1) : subWeeks(currentDate, 1);
@@ -482,7 +485,20 @@ interface WeeklyScheduleGridProps {
   onDeleteShift: (id: number) => void;
 }
 
+function ShiftTiming({ shift, zone, showDuration = false }: { shift: Shift; zone: string; showDuration?: boolean }) {
+  if (shift.status === "cancelled") return showDuration ? "Cancelled" : null;
+  const planned = scheduleWindow(shift, zone);
+  if (!planned) return <span className="block text-xs text-destructive">Check time</span>;
+  return (
+    <>
+      <ClockChange minutes={planned.change} />
+      {showDuration && (planned.change ? " " : "") + formatScheduledHours(planned.minutes)}
+    </>
+  );
+}
+
 function WeeklyScheduleGrid({ compact, days, weekMinutes, employees, shifts, onAddShift, onEditShift, onDeleteShift }: WeeklyScheduleGridProps) {
+  const { zone } = useAuth();
   const viewport = useRef<HTMLDivElement>(null);
   const shiftsByCell = useMemo(() => {
     const cells = new Map<string, Shift[]>();
@@ -549,7 +565,7 @@ function WeeklyScheduleGrid({ compact, days, weekMinutes, employees, shifts, onA
           <tbody>
             {days.map((day) => {
               const date = toDateKey(day);
-              const today = isToday(day);
+              const today = toDateKey(day) === localClock(Date.now(), zone).date;
               return (
                 <tr key={date}>
                   <th scope="row" aria-current={today ? "date" : undefined} aria-label={format(day, "EEEE, MMMM d")}
@@ -577,6 +593,7 @@ function WeeklyScheduleGrid({ compact, days, weekMinutes, employees, shifts, onA
                                 >
                                   <span className="min-w-0">
                                     <span className="block text-xs font-semibold tabular-nums">{formatTime(shift.startTime)}<wbr />&ndash;{formatTime(shift.endTime)}</span>
+                                    <ShiftTiming shift={shift} zone={zone} />
                                     {shift.role && (!compact || shift.role !== employee.role) && <span className="block [overflow-wrap:anywhere] text-[11px] text-muted-foreground">{shift.role}</span>}
                                     {shift.notes && <span className={cn("flex items-center gap-1 text-[10px] text-muted-foreground", compact && "justify-center")}><StickyNote className="h-3 w-3" /> Note</span>}
                                   </span>
@@ -627,7 +644,7 @@ interface CalendarViewProps {
 }
 
 function WeekView({ days, weekMinutes, shiftsByDate, employeeMap, selectedDayIndex, onSelectDayIndex, onAddShift, onEditShift, onDeleteShift }: CalendarViewProps) {
-  const { isManager, isAdmin } = useAuth();
+  const { isManager, isAdmin, zone } = useAuth();
   const showHours = isManager || isAdmin;
   const { data: customRoles = [] } = useQuery<CustomRole[]>({ queryKey: ["/api/roles"] });
 
@@ -644,7 +661,7 @@ function WeekView({ days, weekMinutes, shiftsByDate, employeeMap, selectedDayInd
     return map;
   }, [dayShifts]);
 
-  const dayMinutes = useMemo(() => minutesByEmployee(dayShifts), [dayShifts]);
+  const dayMinutes = useMemo(() => minutesByEmployee(dayShifts, zone), [dayShifts, zone]);
   const totalHours = Array.from(dayMinutes.values()).reduce((acc, mins) => acc + mins, 0) / 60;
 
   const dayTotalPay = useMemo(() => {
@@ -661,7 +678,7 @@ function WeekView({ days, weekMinutes, shiftsByDate, employeeMap, selectedDayInd
     <div className="flex min-h-full flex-col gap-4 pb-20 px-4 pt-4">
       <div className="grid grid-cols-7 gap-1.5" data-testid="day-selector-bar">
         {days.map((day, idx) => {
-          const today = isToday(day);
+          const today = toDateKey(day) === localClock(Date.now(), zone).date;
           const isSelected = idx === selectedDayIndex;
           const dateStr = format(day, "yyyy-MM-dd");
           const hasShifts = (shiftsByDate.get(dateStr) || []).length > 0;
@@ -748,7 +765,6 @@ function WeekView({ days, weekMinutes, shiftsByDate, employeeMap, selectedDayInd
                     </div>
                     <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:flex-wrap sm:gap-4">
                       {empShifts.map((shift, idx) => {
-                        const dur = formatScheduledHours(scheduledMinutes(shift));
                         const roleColor = shift.role
                           ? (customRoles.find(r => r.name === shift.role)?.color || shift.color || emp?.color)
                           : (emp?.color || "#9CA3AF");
@@ -760,7 +776,7 @@ function WeekView({ days, weekMinutes, shiftsByDate, employeeMap, selectedDayInd
                                 {formatTime(shift.startTime)} – {formatTime(shift.endTime)}
                               </span>
                               <span className="text-[10px] text-muted-foreground break-words">
-                                {dur}{shift.role ? ` • ${shift.role}` : ""}
+                                <ShiftTiming shift={shift} zone={zone} showDuration />{shift.role ? ` • ${shift.role}` : ""}
                               </span>
                             </div>
                             <DropdownMenu>
@@ -816,6 +832,7 @@ interface SchedulePdfDialogProps {
 }
 
 function SchedulePdfDialog({ open, onOpenChange, employees, defaultStart, defaultEnd }: SchedulePdfDialogProps) {
+  const { zone } = useAuth();
   const [selectedEmployeeIds, setSelectedEmployeeIds] = useState<Set<number>>(new Set());
   const [periodMode, setPeriodMode] = useState<"week" | "custom">("week");
   const [customStart, setCustomStart] = useState(format(defaultStart, "yyyy-MM-dd"));
@@ -876,7 +893,7 @@ function SchedulePdfDialog({ open, onOpenChange, employees, defaultStart, defaul
       const res = await apiRequest("GET", `/api/shifts?from=${rangeFrom}&to=${rangeTo}`);
       const shiftsForExport = await res.json();
 
-      await exportSchedulePDF(rangeStart, rangeEnd, shiftsForExport, selected);
+      await exportSchedulePDF(rangeStart, rangeEnd, shiftsForExport, selected, zone);
       onOpenChange(false);
       toast({ title: "PDF downloaded", description: "Schedule PDF has been saved." });
     } catch (err: any) {

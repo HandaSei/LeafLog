@@ -1,3 +1,4 @@
+import { localClock, workZone, punchLabel } from "@shared/shift-time";
 import { memo, useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient, getQueryFn } from "@/lib/queryClient";
@@ -140,7 +141,7 @@ type ActionType = "clock-in" | "clock-out" | "break-start" | "break-end";
 const VISIBLE_STATUS_REFRESH_MAX_AGE_MS = 30 * 1000;
 
 export default function SteepInPage() {
-  const { exitSteepIn, isSteepIn, user, kioskSessionReady } = useAuth();
+  const { exitSteepIn, isSteepIn, user, kioskSessionReady, zone } = useAuth();
   const { data: authState, isLoading: authLoading } = useQuery<any>({
     queryKey: ["/api/auth/me"],
     queryFn: getQueryFn({ on401: "returnNull" }),
@@ -165,10 +166,10 @@ export default function SteepInPage() {
   const { toast } = useToast();
   const lastMutationTsRef = useRef<number>(0);
 
-  const [liveTime, setLiveTime] = useState(() => format(new Date(), "HH:mm"));
+  const [liveTime, setLiveTime] = useState(() => localClock(Date.now(), zone).time);
   const updateLiveTime = useCallback(() => {
-    setLiveTime(format(new Date(), "HH:mm"));
-  }, []);
+    setLiveTime(localClock(Date.now(), zone).time);
+  }, [zone]);
 
   useEffect(() => {
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
@@ -261,7 +262,10 @@ export default function SteepInPage() {
     queryKey: ["/api/steepin/entries", selectedEmployee?.id?.toString() || ""],
     // Keep the last valid list while AuthProvider recovers the session.
     // A 401 is not an empty shift history.
-    queryFn: getQueryFn({ on401: "throw" }),
+    queryFn: async ({ queryKey }) => {
+      const response = await apiRequest("GET", `/api/steepin/entries/${queryKey[1]}?zone=${encodeURIComponent(zone)}`);
+      return response.json();
+    },
     enabled: isActive && !!selectedEmployee && kioskSessionReady,
     initialData: () => {
       if (selectedEmployee && authState?.steepinEntries) {
@@ -508,7 +512,7 @@ export default function SteepInPage() {
 
     const run = async () => {
       try {
-        const res = await apiRequest("GET", "/api/steepin/entries/batch");
+        const res = await apiRequest("GET", `/api/steepin/entries/batch?zone=${encodeURIComponent(zone)}`);
         if (!res.ok) return;
         const data = (await res.json()) as Record<string, TimeEntry[]>;
         for (const [empId, entries] of Object.entries(data)) {
@@ -528,7 +532,7 @@ export default function SteepInPage() {
     }
     const id = window.setTimeout(() => { void run(); }, 0);
     return () => window.clearTimeout(id);
-  }, [employees, isActive, isOnline, kioskSessionReady]);
+  }, [employees, isActive, isOnline, kioskSessionReady, zone]);
 
   useEffect(() => {
     if (!isActive || !isOnline || !ownerId || !kioskSessionReady) return;
@@ -627,7 +631,7 @@ export default function SteepInPage() {
       const now = new Date();
       try {
         if (!navigator.onLine) throw new Error("Network offline");
-        const res = await apiRequest("POST", "/api/steepin/action", { ownerId, actionId, employeeId, type, passcode, notes: notes || undefined, reClockAction, skipReClockCheck });
+        const res = await apiRequest("POST", "/api/steepin/action", { deviceZone: workZone(), ownerId, actionId, employeeId, type, passcode, notes: notes || undefined, reClockAction, skipReClockCheck });
         // A dropped connection while reading the reply must retry the same ID.
         const result = await res.json();
         lastMutationTsRef.current = Date.now();
@@ -647,7 +651,8 @@ export default function SteepInPage() {
           passcode,
           notes: notes || undefined,
           timestamp: now.toISOString(),
-          date: now.toISOString().split("T")[0],
+          date: localClock(now, zone).date,
+          deviceZone: workZone(),
         }, !!emp.pinVersion);
 
         setPendingCount((c) => c + 1);
@@ -674,7 +679,7 @@ export default function SteepInPage() {
           employeeId: variables.employeeId,
           type: variables.type,
           timestamp: now,
-          date: now.toISOString().split("T")[0],
+          date: variables.type === "clock-in" ? localClock(now, zone).date : prevEntries?.at(-1)?.date ?? localClock(now, zone).date,
           role: null,
           notes: null,
           source: "employee",
@@ -743,7 +748,7 @@ export default function SteepInPage() {
         };
         toast({
           title: labels[data.action] || "Updated",
-          description: `${selectedEmployee?.name} - ${format(new Date(), "HH:mm")}`,
+          description: `${selectedEmployee?.name} - ${localClock(Date.now(), zone).time}`,
         });
         setPasscode("");
         setPasscodeDialogOpen(false);
@@ -764,7 +769,7 @@ export default function SteepInPage() {
           employeeId: data.employeeId ?? variables.employeeId,
           type: data.type ?? variables.type,
           timestamp: data.timestamp ? new Date(data.timestamp) : new Date(),
-          date: data.date ?? new Date().toISOString().split("T")[0],
+          date: data.date ?? localClock(Date.now(), zone).date,
           role: data.role ?? null,
           notes: null,
           source: data.source ?? "employee",
@@ -792,10 +797,10 @@ export default function SteepInPage() {
       if (data.rounding?.message) {
         toast({
           title: data.rounding.message,
-          description: `${selectedEmployee?.name}${data.rounding.shiftLabel ? ` - Shift ${data.rounding.shiftLabel}` : ` - ${format(actionTimestamp, "HH:mm")}`}`,
+          description: `${selectedEmployee?.name}${data.rounding.shiftLabel ? ` - Shift ${data.rounding.shiftLabel}` : ` - ${punchLabel(actionTimestamp, zone)}`}`,
         });
       } else {
-        toast({ title: labels[variables.type], description: `${selectedEmployee?.name} - ${format(actionTimestamp, "HH:mm")}` });
+        toast({ title: labels[variables.type], description: `${selectedEmployee?.name} - ${punchLabel(actionTimestamp, zone)}` });
       }
       setPasscode("");
       setPasscodeDialogOpen(false);
@@ -1110,7 +1115,7 @@ export default function SteepInPage() {
                           <span className="font-medium" style={{ color: t.entryName }}>{info.label}</span>
                         </div>
                         <span className="font-mono" style={{ color: t.entryTime }}>
-                          {format(new Date(entry.timestamp), "HH:mm")}
+                          {punchLabel(new Date(entry.timestamp), zone)}
                         </span>
                       </div>
                     );
@@ -1139,7 +1144,7 @@ export default function SteepInPage() {
                           <span className="font-medium" style={{ color: t.entryName }}>{info.label}</span>
                         </div>
                         <span className="font-mono" style={{ color: t.entryTime }}>
-                          {format(new Date(entry.timestamp), "HH:mm")}
+                          {punchLabel(new Date(entry.timestamp), zone)}
                         </span>
                       </div>
                     );

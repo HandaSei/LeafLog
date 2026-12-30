@@ -163,6 +163,7 @@ export function requireRole(...roles: string[]) {
       return res.status(401).json({ message: "Not authenticated" });
     }
 
+    res.locals.accountZone = account.timezone;
     req.session.role = account.role;
     req.session.employeeId = account.employeeId ?? null;
 

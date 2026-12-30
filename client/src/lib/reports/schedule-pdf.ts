@@ -1,6 +1,7 @@
 import { eachDayOfInterval, format, isMonday } from "date-fns";
 import type { CellDef, UserOptions } from "jspdf-autotable";
 import type { Employee, Shift } from "@shared/schema";
+import { changeLabel, scheduleWindow, workZone } from "@shared/shift-time";
 import { formatTime } from "@/lib/constants";
 import { formatScheduledHours, scheduledMinutes } from "@/lib/schedule-hours";
 
@@ -32,18 +33,18 @@ export function scheduleSheets(start: Date, end: Date, employeeCount: number) {
   return { weeks, groups };
 }
 
-function totals(shifts: Shift[]) {
+function totals(shifts: Shift[], zone: string) {
   const active = shifts.filter((shift) => shift.status !== "cancelled");
-  return { count: active.length, minutes: active.reduce((sum, shift) => sum + scheduledMinutes(shift), 0) };
+  return { count: active.length, minutes: active.reduce((sum, shift) => sum + scheduledMinutes(shift, zone), 0) };
 }
 
-function timeRange(shift: Shift) {
+function timeRange(shift: Shift, overnight: boolean) {
   const start = formatTime(shift.startTime);
   const end = formatTime(shift.endTime);
-  return `${start} - ${end}${end <= start ? " +1" : ""}`;
+  return `${start} - ${end}${overnight ? " +1" : ""}`;
 }
 
-export async function exportSchedulePDF(start: Date, end: Date, shifts: Shift[], employees: Employee[]) {
+export async function exportSchedulePDF(start: Date, end: Date, shifts: Shift[], employees: Employee[], zone = workZone()) {
   const { weeks, groups } = scheduleSheets(start, end, employees.length);
   const [{ jsPDF }, { default: autoTable }] = await Promise.all([import("jspdf"), import("jspdf-autotable")]);
   const portrait = employees.length <= 4;
@@ -67,7 +68,7 @@ export async function exportSchedulePDF(start: Date, end: Date, shifts: Shift[],
   for (const cell of schedule.values()) cell.sort((a, b) => a.startTime.localeCompare(b.startTime));
   const notes: string[][] = [];
   const period = rangeLabel([start, end]);
-  const grand = totals([...byEmployee.values()].flat());
+  const grand = totals([...byEmployee.values()].flat(), zone);
 
   function heading(title: string, dates: string, detail: string, summary: string) {
     doc.setFont("helvetica", "bold").setFontSize(19).setTextColor(ink);
@@ -92,7 +93,7 @@ export async function exportSchedulePDF(start: Date, end: Date, shifts: Shift[],
   for (const week of weeks) {
     const dates = week.map(dateKey);
     const cells = employees.map((employee) => dates.map((date) => schedule.get(`${date}:${employee.id}`) ?? []));
-    const weekTotal = totals(cells.flat(2));
+    const weekTotal = totals(cells.flat(2), zone);
     for (const { from, to } of groups) {
       if (!first) doc.addPage();
       first = false;
@@ -110,8 +111,10 @@ export async function exportSchedulePDF(start: Date, end: Date, shifts: Shift[],
           const dayShifts = cells[from + column][index];
           if (!dayShifts.length) return { content: "-", styles: { textColor: "#89988E" } };
           const lines = dayShifts.map((shift) => {
-            const time = timeRange(shift);
-            const duration = shift.status === "cancelled" ? "Cancelled" : formatScheduledHours(scheduledMinutes(shift));
+            const window = scheduleWindow(shift, zone);
+            const time = timeRange(shift, window?.overnight ?? false);
+            const duration = shift.status === "cancelled" ? "Cancelled" : !window ? "Check time"
+              : [formatScheduledHours(window.minutes), changeLabel(window.change)].filter(Boolean).join("\n");
             const role = shift.role && shift.role !== employee.role ? shift.role : "";
             const note = shift.notes?.trim() || "";
             const extra = [role, note && `Note: ${note}`].filter(Boolean);
@@ -128,7 +131,7 @@ export async function exportSchedulePDF(start: Date, end: Date, shifts: Shift[],
         })];
       });
       const totalsRow = group.map((_, i) => {
-        const sum = totals(cells[from + i].flat());
+        const sum = totals(cells[from + i].flat(), zone);
         return `${formatScheduledHours(sum.minutes)}\n${shiftCount(sum.count)}`;
       });
       autoTable(doc, {
@@ -184,7 +187,7 @@ export async function exportSchedulePDF(start: Date, end: Date, shifts: Shift[],
       ...table,
       head: [["Employee", "Shifts", "Scheduled time", "Decimal hours"]],
       body: employees.map((employee) => {
-        const { count, minutes } = totals(byEmployee.get(employee.id) ?? []);
+        const { count, minutes } = totals(byEmployee.get(employee.id) ?? [], zone);
         return [employee.name, count, formatScheduledHours(minutes), (minutes / 60).toFixed(2)];
       }),
       foot: [["Total", grand.count, formatScheduledHours(grand.minutes), (grand.minutes / 60).toFixed(2)]],

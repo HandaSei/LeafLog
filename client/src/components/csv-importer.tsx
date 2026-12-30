@@ -1,5 +1,8 @@
 import { useState, useCallback, useRef, useEffect } from "react";
-import { format, parse, isValid, addDays, parseISO, subDays } from "date-fns";
+import { format, parse, isValid, subDays } from "date-fns";
+import { importTimes } from "@shared/import-times";
+import { localClock, scheduleWindow } from "@shared/shift-time";
+import { useAuth } from "@/lib/auth";
 import { useQuery } from "@tanstack/react-query";
 import { Upload, FileText, ChevronLeft, Check, Users, ShieldCheck, FlaskConical, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -201,6 +204,7 @@ interface Props {
 }
 
 export default function CsvImporter({ open, onClose, employees }: Props) {
+  const { zone } = useAuth();
   const [step, setStep] = useState<1 | 2>(1);
   const [parsedRows, setParsedRows] = useState<ParsedRow[]>([]);
   const [importing, setImporting] = useState(false);
@@ -277,17 +281,15 @@ export default function CsvImporter({ open, onClose, employees }: Props) {
       if (breaks.length === 0 && m.breakMinutes !== null && clockOut) {
         const mins = parseBreakMinutes(get(m.breakMinutes));
         if (mins && mins > 0) {
-          const cinMs = new Date(`${date}T${clockIn}:00`).getTime();
-          const coutDate = clockOut < clockIn ? format(addDays(parseISO(date), 1), "yyyy-MM-dd") : date;
-          const coutMs = new Date(`${coutDate}T${clockOut}:00`).getTime();
-          const midMs = cinMs + (coutMs - cinMs) / 2;
-          const bStartMs = midMs - (mins * 60000) / 2;
-          const bEndMs = bStartMs + mins * 60000;
-          breaks = [{
-            start: format(new Date(bStartMs), "HH:mm"),
-            end: format(new Date(bEndMs), "HH:mm"),
-            isUnpaid: true,
-          }];
+          const window = scheduleWindow({ date, startTime: clockIn, endTime: clockOut }, zone);
+          if (window) {
+            const midMs = (window.start.getTime() + window.end.getTime()) / 2;
+            breaks = [{
+              start: localClock(midMs - mins * 30000, zone).time,
+              end: localClock(midMs + mins * 30000, zone).time,
+              isUnpaid: true,
+            }];
+          }
         }
       }
 
@@ -343,7 +345,7 @@ export default function CsvImporter({ open, onClose, employees }: Props) {
     e.preventDefault(); setDragOver(false);
     const file = e.dataTransfer.files[0];
     if (file) handleFile(file);
-  }, []);
+  }, [zone]);
 
   const CHUNK_SIZE = 30;
 
@@ -386,6 +388,12 @@ export default function CsvImporter({ open, onClose, employees }: Props) {
       }
     }
 
+    try {
+      for (const row of parsedRows) importTimes(row, zone);
+    } catch (error) {
+      toast({ title: "Check CSV times", description: (error as Error).message, variant: "destructive" });
+      return;
+    }
     setImporting(true);
     setImportedRows(0);
     const tzOffset = new Date().getTimezoneOffset();
@@ -402,6 +410,7 @@ export default function CsvImporter({ open, onClose, employees }: Props) {
         const res = await apiRequest("POST", "/api/timesheets/import-csv", {
           rows: chunks[ci],
           timezoneOffset: tzOffset,
+          deviceZone: zone,
           skipBackup: ci > 0,
         });
         if (!res.ok) {

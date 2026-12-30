@@ -17,6 +17,7 @@ export interface QueuedAction {
   notes?: string;
   timestamp: string;
   date: string;
+  deviceZone?: string;
   ownerId?: number;
 }
 
@@ -212,7 +213,7 @@ async function sync(owner: number, employees: number[], onProcessed?: OnProcesse
         credentials: "include",
         body: JSON.stringify({
           ownerId: owner, actionId: action.id, employeeId: action.employeeId,
-          type: action.type, passcode: action.passcode, notes: action.notes, offlineTimestamp: action.timestamp,
+          type: action.type, passcode: action.passcode, notes: action.notes, offlineTimestamp: action.timestamp, deviceZone: action.deviceZone,
         }),
       });
       const data = await res.json();
