@@ -70,12 +70,14 @@ interface EmployeeFormDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   employee?: Employee | null;
+  defaultName?: string;
 }
 
 export function EmployeeFormDialog({
   open,
   onOpenChange,
   employee,
+  defaultName = "",
 }: EmployeeFormDialogProps) {
   const [, setLocation] = useLocation();
   const { toast } = useToast();
@@ -115,7 +117,7 @@ export function EmployeeFormDialog({
       setPendingValues(null);
       setPendingRinseValues(null);
       form.reset({
-        name: employee?.name ?? "",
+        name: employee?.name ?? defaultName,
         email: employee?.email ?? "",
         phone: employee?.phone ?? "",
         role: employee?.role ?? "",
@@ -125,7 +127,7 @@ export function EmployeeFormDialog({
         accessCode: employee?.accessCode ?? randomPasscode(),
       });
     }
-  }, [open, employee]);
+  }, [open, employee, defaultName]);
 
   const regenerate = useCallback(() => {
     form.setValue("accessCode", randomPasscode(), { shouldValidate: true });

@@ -424,7 +424,7 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getEmployeeIdsByOwner(ownerAccountId: number): Promise<number[]> {
-    const rows = await db.select({ id: employees.id }).from(employees).where(eq(employees.ownerAccountId, ownerAccountId));
+    const rows = await this.clockDb.select({ id: employees.id }).from(employees).where(eq(employees.ownerAccountId, ownerAccountId));
     return rows.map(r => r.id);
   }
 
@@ -839,7 +839,7 @@ export class DatabaseStorage implements IStorage {
         e.employeeId, e.type, e.timestamp, e.date,
         e.role ?? null, e.notes ?? null, e.isUnpaid ?? false, "manager"
       ]);
-      await pool.query(
+      await this.connection.query(
         `INSERT INTO time_entries (employee_id, type, timestamp, entry_date, role, notes, is_unpaid, source) VALUES ${values}`,
         params
       );
@@ -1122,20 +1122,20 @@ export class DatabaseStorage implements IStorage {
     const empIds = await this.getEmployeeIdsByOwner(ownerAccountId);
     let entries: TimeEntryRow[] = [];
     if (empIds.length > 0) {
-      const res = await pool.query<TimeEntryRow>(
+      const res = await this.connection.query<TimeEntryRow>(
         "SELECT id, restored_from_id, employee_id, type, timestamp, entry_date::text, role, notes, is_unpaid, source FROM time_entries WHERE employee_id = ANY($1) ORDER BY timestamp ASC",
         [empIds]
       );
       entries = res.rows;
     }
-    const { rows: notes } = await pool.query(
+    const { rows: notes } = await this.connection.query(
       "SELECT * FROM employee_notes WHERE employee_id = ANY($1) ORDER BY id", [empIds],
     );
-    const result = await pool.query<TimesheetBackupRow>(
+    const result = await this.connection.query<TimesheetBackupRow>(
       "INSERT INTO timesheet_backups (owner_account_id, label, entry_count, snapshot, notes_snapshot) VALUES ($1, $2, $3, $4, $5) RETURNING *",
       [ownerAccountId, label, entries.length, JSON.stringify(entries), JSON.stringify(notes)]
     );
-    await pool.query(
+    await this.connection.query(
       "DELETE FROM timesheet_backups WHERE owner_account_id = $1 AND id NOT IN (SELECT id FROM timesheet_backups WHERE owner_account_id = $1 ORDER BY created_at DESC LIMIT 10)",
       [ownerAccountId]
     );

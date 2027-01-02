@@ -41,7 +41,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { ClockChange } from "@/components/clock-change";
 import { localClock, scheduleWindow } from "@shared/shift-time";
 import { useAuth } from "@/lib/auth";
-import { ChevronLeft, ChevronRight, Plus, CalendarDays, MoreHorizontal, Pencil, Trash2, StickyNote, FileDown, Copy, Grid2X2, List, Maximize, Minimize, ListOrdered } from "lucide-react";
+import { ChevronLeft, ChevronRight, Plus, CalendarDays, MoreHorizontal, Pencil, Trash2, StickyNote, FileDown, Copy, Grid2X2, List, Maximize, Minimize, ListOrdered, Camera } from "lucide-react";
 import { inScheduleOrder } from "@shared/schedule-order";
 import { useScheduleFullscreen } from "@/hooks/use-schedule-fullscreen";
 import { cn } from "@/lib/utils";
@@ -55,6 +55,7 @@ import { exportSchedulePDF } from "@/lib/reports/schedule-pdf";
 import { useToday } from "@/hooks/use-today";
 import { usePersistedState, dateSerializer } from "@/hooks/use-persisted-state";
 
+const AiImportDialog = lazy(() => import("@/components/ai/import-dialog"));
 const EmployeeOrderDialog = lazy(() => import("@/components/schedule/employee-order-dialog"));
 
 type SubscriptionAccess = {
@@ -76,6 +77,7 @@ function getDefaultDateKeyForWeek(dateInWeek: Date, today: Date) {
 
 export default function Schedule() {
   const { isAdmin, isManager, zone } = useAuth();
+  const [scanOpen, setScanOpen] = useState(false);
   const { fullscreen, toggleFullscreen } = useScheduleFullscreen();
   const [ordering, setOrdering] = useState(false);
   const today = useToday(zone);
@@ -275,7 +277,7 @@ export default function Schedule() {
           data-testid="button-reorder-employees"
         >
           <ListOrdered />
-          <span className={fullscreen ? "hidden sm:inline" : "hidden min-[350px]:inline sm:hidden lg:inline"}>Reorder</span>
+          <span className={fullscreen ? "hidden sm:inline" : "hidden min-[410px]:inline sm:hidden lg:inline"}>Reorder</span>
         </Button>
       </TooltipTrigger>
       <TooltipContent>Reorder employees</TooltipContent>
@@ -358,6 +360,17 @@ export default function Schedule() {
             <div className="order-last w-full sm:order-none sm:w-auto">{periodControls}</div>
             <div className="flex items-center gap-1">
               {orderControl}
+              {(isManager || isAdmin) && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button variant="outline" size="sm" className="h-9 px-2" aria-label="Scan schedule with AI"
+                      onClick={() => setScanOpen(true)} disabled={employeesLoading} data-testid="button-scan-schedule">
+                      <Camera /><span className="hidden xl:inline">Scan</span>
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>Scan schedule with AI</TooltipContent>
+                </Tooltip>
+              )}
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button
@@ -428,6 +441,11 @@ export default function Schedule() {
         )}
       </div>
 
+      {scanOpen && (isManager || isAdmin) && (
+        <Suspense fallback={null}>
+          <AiImportDialog kind="schedule" week={shiftsFrom} employees={visibleEmployees} onClose={() => setScanOpen(false)} />
+        </Suspense>
+      )}
       {ordering && (
         <Suspense fallback={null}>
           <EmployeeOrderDialog employees={activeEmployees} onClose={() => setOrdering(false)} />

@@ -13,6 +13,10 @@ async function createIndexIfTableExists(tableName: string, createIndexSql: strin
 
 export async function runMigrations() {
   await migrateEmployeeNotes(pool);
+  await pool.query(`CREATE TABLE IF NOT EXISTS ai_connections (
+    owner_account_id integer PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    provider text NOT NULL, model text NOT NULL, encrypted_key text NOT NULL, revision text NOT NULL
+  )`);
   await pool.query("ALTER TABLE IF EXISTS kiosk_devices ADD COLUMN IF NOT EXISTS offline_protected boolean NOT NULL DEFAULT false");
   await pool.query("ALTER TABLE IF EXISTS kiosk_devices ADD COLUMN IF NOT EXISTS restore_public_key text");
   await pool.query(`

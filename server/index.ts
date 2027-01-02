@@ -41,13 +41,13 @@ app.use((req, res, next) => {
 
 app.use("/api", apiOriginGuard());
 
-app.use(
-  express.json({
-    verify: (req, _res, buf) => {
-      req.rawBody = buf;
-    },
-  }),
-);
+const parseJson = express.json({
+  verify: (req, _res, buf) => {
+    req.rawBody = buf;
+  },
+});
+// AI requests have their own bounded, authenticated parser. Do not retain a raw copy.
+app.use((req, res, next) => req.path.startsWith("/api/ai/") ? next() : parseJson(req, res, next));
 
 app.use(express.urlencoded({ extended: false }));
 

@@ -2,6 +2,7 @@ import type { Express } from "express";
 import { Router } from "express";
 import type { Server } from "http";
 import { setupSession, registerAuthRoutes } from "./auth";
+import { registerAiRoutes } from "./routes/ai";
 import { registerEmployeeRoutes } from "./routes/employees";
 import { registerShiftRoutes } from "./routes/shifts";
 import { registerTimeTrackingRoutes } from "./routes/time-tracking";
@@ -24,6 +25,7 @@ export async function registerRoutes(
 
   app.set("etag", false);
 
+  registerAiRoutes(router);
   registerAuthRoutes(router);
   registerEmployeeRoutes(router);
   registerShiftRoutes(router);

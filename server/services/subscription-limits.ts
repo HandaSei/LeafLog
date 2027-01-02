@@ -13,6 +13,7 @@ import {
 import { pool, storage } from "../storage";
 
 export const RINSE_IMPORT_BACKUP_LABEL = "Before CSV Import";
+export const AI_IMPORT_BACKUP_LABEL = "Before AI Import";
 
 export class RinseEmployeeLimitError extends Error {
   status: number;
@@ -289,7 +290,7 @@ export async function getVisibleBackupsForSubscription<T extends { id: number; l
     return backups;
   }
   return backups
-    .filter((backup) => backup.label === RINSE_IMPORT_BACKUP_LABEL)
+    .filter((backup) => backup.label === RINSE_IMPORT_BACKUP_LABEL || backup.label === AI_IMPORT_BACKUP_LABEL)
     .slice(0, RINSE_PLAN_LIMITS.retainedImportBackups);
 }
 
@@ -303,7 +304,7 @@ export async function assertCanUseTimesheetBackup(ownerAccountId: number, backup
     throw new RinseFeatureLimitError(
       403,
       "RINSE_MANUAL_BACKUP_LIMIT",
-      "Rinse can restore only the latest automatic CSV-import backup.",
+      "Rinse can restore only the latest automatic import backup.",
     );
   }
 }

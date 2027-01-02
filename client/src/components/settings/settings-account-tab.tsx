@@ -1,7 +1,8 @@
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { TabsContent } from "@/components/ui/tabs";
-import { ChevronDown, ChevronRight, TriangleAlert, User } from "lucide-react";
+import { ConnectionPanel } from "@/components/ai/connection";
+import { ChevronDown, ChevronRight, TriangleAlert, User, ScanText } from "lucide-react";
 
 type DeleteAccountStep = "closed" | "password" | "confirm";
 
@@ -53,6 +54,18 @@ export function SettingsAccountTab({
           </div>
         </CardContent>
       </Card>
+
+      {(user?.role === "manager" || user?.role === "admin") && (
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base flex items-center gap-2">
+              <ScanText className="w-4 h-4 text-primary" /> AI imports
+            </CardTitle>
+            <CardDescription className="text-xs">Schedule scans and timesheet imports</CardDescription>
+          </CardHeader>
+          <CardContent><ConnectionPanel /></CardContent>
+        </Card>
+      )}
 
       <div>
         <button

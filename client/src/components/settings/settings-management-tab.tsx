@@ -152,8 +152,8 @@ export function SettingsManagementTab({
 }: SettingsManagementTabProps) {
   const roleLimitReached = isRinsePlan && roles.length >= rinseMaxCustomRoles;
   const backupEmptyText = isRinsePlan
-    ? "No import backup yet. Rinse creates and keeps one automatic backup before each CSV import."
-    : "No backups yet. Create one manually or import a CSV.";
+    ? "No import backup yet. Rinse creates and keeps one automatic backup before each CSV or AI import."
+    : "No backups yet. Create one manually or import timesheets.";
 
   return (
     <TabsContent value="management" className="space-y-6 mt-4">
@@ -619,8 +619,8 @@ export function SettingsManagementTab({
                 <CardTitle className="text-base">Timesheet Backups</CardTitle>
                 <CardDescription className="text-xs mt-0.5">
                   {isRinsePlan
-                    ? "Rinse keeps the latest automatic CSV-import backup."
-                    : "Restore your timesheet data to a previous state. Backups are created automatically before each CSV import."}
+                    ? "Rinse keeps the latest automatic import backup."
+                    : "Restore your timesheet data to a previous state. Backups are created automatically before each CSV or AI import."}
                 </CardDescription>
               </div>
             </div>

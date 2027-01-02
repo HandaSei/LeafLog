@@ -41,6 +41,15 @@ export const accounts = pgTable("accounts", {
   createdAt: timestamp("created_at").defaultNow(),
 });
 
+// Never include provider credentials in account, kiosk or backup payloads.
+export const aiConnections = pgTable("ai_connections", {
+  ownerAccountId: integer("owner_account_id").primaryKey().references(() => accounts.id, { onDelete: "cascade" }),
+  provider: text("provider").notNull(),
+  model: text("model").notNull(),
+  encryptedKey: text("encrypted_key").notNull(),
+  revision: text("revision").notNull(),
+});
+
 export const breakPolicySchema = z.object({
   paidBreakMinutes: z.coerce.number().int().min(0).max(480).nullable(),
   maxBreakMinutes: z.coerce.number().int().min(0).max(480).nullable(),
